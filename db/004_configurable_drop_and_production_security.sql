@@ -44,4 +44,7 @@ revoke all on table public.weapons, public.weapon_parts, public.player_profiles,
   public.player_parts, public.player_keys, public.shop_items,
   public.game_transactions, public.guild_settings from anon, authenticated;
 
-revoke all on function public.increment_message_count(uuid, integer) from anon, authenticated;
+revoke all on function public.increment_message_count(uuid, integer)
+  from public, anon, authenticated;
+grant execute on function public.increment_message_count(uuid, integer)
+  to service_role;

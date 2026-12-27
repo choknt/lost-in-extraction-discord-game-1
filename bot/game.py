@@ -1,5 +1,6 @@
 import random
 from collections import defaultdict
+from uuid import UUID
 from supabase import Client
 
 PART_TYPES = ('barrel', 'frame', 'bolt', 'magazine', 'stock', 'sight')
@@ -63,7 +64,18 @@ class GameService:
         return {'unique_parts': unique, 'total_parts': total, 'weapons_with_parts': len(weapon_ids), 'total_weapons': len(all_weapons), 'keys': self.keys(profile['id'])}
 
     def sell(self, profile: dict, part_id: str, quantity: int):
-        row = self.db.table('player_parts').select('quantity,weapon_parts(name,sell_price)').eq('player_id', profile['id']).eq('part_id', part_id).maybe_single().execute().data
+        try:
+            UUID(part_id)
+        except (ValueError, TypeError):
+            raise ValueError('Please choose a part from the list')
+
+        result = (self.db.table('player_parts')
+                  .select('quantity,weapon_parts(name,sell_price)')
+                  .eq('player_id', profile['id'])
+                  .eq('part_id', part_id)
+                  .maybe_single()
+                  .execute())
+        row = result.data if result else None
         if not row or row['quantity'] < quantity: raise ValueError('Not enough parts')
         value = int(row['weapon_parts']['sell_price']) * quantity
         self.db.table('player_parts').update({'quantity': row['quantity'] - quantity}).eq('player_id', profile['id']).eq('part_id', part_id).execute()
