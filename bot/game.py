@@ -1,0 +1,78 @@
+import random
+from collections import defaultdict
+from supabase import Client
+
+PART_TYPES = ('barrel', 'frame', 'bolt', 'magazine', 'stock', 'sight')
+RARITY_NAMES = {1: 'Common', 2: 'Uncommon', 3: 'Rare', 4: 'Epic', 5: 'Legendary'}
+RARITY_COLORS = {1: 0x9CA3AF, 2: 0x22C55E, 3: 0x3B82F6, 4: 0xA855F7, 5: 0xF97316}
+KEY_PRICES = {'green': 500, 'purple': 1500, 'orange': 4000}
+KEY_LABELS = {'green': 'กุญแจสีเขียว', 'purple': 'กุญแจสีม่วง', 'orange': 'กุญแจสีส้ม'}
+
+class GameService:
+    def __init__(self, db: Client, cloudinary_url, drop_every: int = 20):
+        self.db = db
+        self.cloudinary_url = cloudinary_url
+        self.drop_every = drop_every
+
+    def ensure_profile(self, guild_id: str, user_id: str, display_name: str, avatar_url: str | None = None):
+        row = self.db.table('player_profiles').upsert({
+            'guild_id': guild_id, 'discord_user_id': user_id,
+            'display_name': display_name, 'avatar_url': avatar_url,
+        }, on_conflict='guild_id,discord_user_id').execute().data
+        profile = row[0]
+        self.db.table('player_keys').upsert({'player_id': profile['id']}, on_conflict='player_id').execute()
+        return profile
+
+    def count_message(self, profile_id: str):
+        result = self.db.rpc('increment_message_count', {'p_profile_id': profile_id}).execute().data
+        item = result[0] if result else {'new_count': 0, 'reached_drop': False}
+        return int(item['new_count']), bool(item['reached_drop'])
+
+    def choose_part(self):
+        weights = [1] * 55 + [2] * 25 + [3] * 13 + [4] * 6 + [5] * 1
+        rarity = random.choice(weights)
+        parts = self.db.table('weapon_parts').select('*, weapons(name,slug,rarity,image_url)').eq('rarity', rarity).execute().data
+        if not parts:
+            parts = self.db.table('weapon_parts').select('*, weapons(name,slug,rarity,image_url)').execute().data
+        return random.choice(parts)
+
+    def grant_part(self, profile: dict, part: dict):
+        current = self.db.table('player_parts').select('quantity').eq('player_id', profile['id']).eq('part_id', part['id']).execute().data
+        quantity = (current[0]['quantity'] if current else 0) + 1
+        self.db.table('player_parts').upsert({'player_id': profile['id'], 'part_id': part['id'], 'quantity': quantity}, on_conflict='player_id,part_id').execute()
+        self.db.table('player_profiles').update({'total_drops': profile.get('total_drops', 0) + 1, 'experience': profile.get('experience', 0) + 10}).eq('id', profile['id']).execute()
+        self.db.table('game_transactions').insert({'guild_id': profile['guild_id'], 'discord_user_id': profile['discord_user_id'], 'transaction_type': 'drop', 'item_slug': part['weapons']['slug'], 'quantity': 1, 'metadata': {'part_id': part['id'], 'part_type': part['part_type']}}).execute()
+        return quantity
+
+    def inventory(self, profile_id: str):
+        return self.db.table('player_parts').select('quantity, weapon_parts(id,name,part_type,rarity,sell_price,weapons(name,slug))').eq('player_id', profile_id).order('quantity', desc=True).execute().data
+
+    def keys(self, profile_id: str):
+        rows = self.db.table('player_keys').select('green,purple,orange').eq('player_id', profile_id).execute().data
+        return rows[0] if rows else {'green': 0, 'purple': 0, 'orange': 0}
+
+    def profile_stats(self, profile: dict):
+        parts = self.inventory(profile['id'])
+        unique = sum(1 for row in parts if row['quantity'] > 0)
+        total = sum(row['quantity'] for row in parts)
+        weapon_ids = {row['weapon_parts']['weapons']['slug'] for row in parts if row['quantity'] > 0}
+        all_weapons = self.db.table('weapons').select('slug').execute().data
+        return {'unique_parts': unique, 'total_parts': total, 'weapons_with_parts': len(weapon_ids), 'total_weapons': len(all_weapons), 'keys': self.keys(profile['id'])}
+
+    def sell(self, profile: dict, part_id: str, quantity: int):
+        row = self.db.table('player_parts').select('quantity,weapon_parts(name,sell_price)').eq('player_id', profile['id']).eq('part_id', part_id).single().execute().data
+        if not row or row['quantity'] < quantity: raise ValueError('ชิ้นส่วนไม่พอ')
+        value = int(row['weapon_parts']['sell_price']) * quantity
+        self.db.table('player_parts').update({'quantity': row['quantity'] - quantity}).eq('player_id', profile['id']).eq('part_id', part_id).execute()
+        self.db.table('player_profiles').update({'credits': profile['credits'] + value}).eq('id', profile['id']).execute()
+        self.db.table('game_transactions').insert({'guild_id': profile['guild_id'], 'discord_user_id': profile['discord_user_id'], 'transaction_type': 'sell', 'item_slug': part_id, 'quantity': quantity, 'credits_delta': value}).execute()
+        return value, row['weapon_parts']['name']
+
+    def buy_key(self, profile: dict, color: str, quantity: int):
+        if color not in KEY_PRICES: raise ValueError('สีของกุญแจไม่ถูกต้อง')
+        total = KEY_PRICES[color] * quantity
+        if profile['credits'] < total: raise ValueError('เครดิตไม่พอ')
+        keys = self.keys(profile['id']); keys[color] += quantity
+        self.db.table('player_keys').update({color: keys[color]}).eq('player_id', profile['id']).execute()
+        self.db.table('player_profiles').update({'credits': profile['credits'] - total}).eq('id', profile['id']).execute()
+        return total
