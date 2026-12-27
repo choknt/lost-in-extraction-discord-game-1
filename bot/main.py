@@ -52,7 +52,8 @@ async def profile(interaction: discord.Interaction, user: discord.Member | None 
     if not interaction.guild: return await interaction.response.send_message('ใช้คำสั่งนี้ในเซิร์ฟเวอร์เท่านั้น', ephemeral=True)
     p = await profile_for(interaction, user); stats = game.profile_stats(p)
     e = discord.Embed(title=f'โปรไฟล์ {p["display_name"]}', color=0x5865F2)
-    e.set_thumbnail(url=p.get('avatar_url') or discord.Embed.Empty)
+    if p.get('avatar_url'):
+        e.set_thumbnail(url=p['avatar_url'])
     e.add_field(name='เครดิต', value=f'{p["credits"]:,}', inline=True)
     e.add_field(name='เลเวล/XP', value=f'{1 + p["experience"] // 100} / {p["experience"]:,}', inline=True)
     e.add_field(name='ข้อความ', value=f'{p["message_count"]:,} ({p["message_count"] % settings.drop_every}/{settings.drop_every})', inline=True)
