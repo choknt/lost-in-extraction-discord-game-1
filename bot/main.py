@@ -82,6 +82,20 @@ async def buy(interaction: discord.Interaction, color: str, quantity: app_comman
     except ValueError as ex: return await interaction.response.send_message(str(ex), ephemeral=True)
     await interaction.response.send_message(f'ซื้อ {KEY_LABELS[color.lower()]} จำนวน {quantity} ดอก สำเร็จ ใช้ {total:,} เครดิต')
 
+@tree.command(name='open-key', description='ใช้กุญแจเปิดกล่องสุ่มชิ้นส่วน')
+@app_commands.describe(color='green, purple หรือ orange')
+async def open_key(interaction: discord.Interaction, color: str):
+    p = await profile_for(interaction)
+    try:
+        part, quantity = game.open_key(p, color.lower())
+    except ValueError as ex:
+        return await interaction.response.send_message(str(ex), ephemeral=True)
+    weapon = part['weapons']
+    e = discord.Embed(title='เปิดกล่องสำเร็จ!', description=f'**{weapon["name"]} — {part["name"]}**\nมีชิ้นส่วนนี้แล้ว {quantity} ชิ้น', color=RARITY_COLORS.get(part['rarity'], 0x5865F2))
+    e.add_field(name='ระดับ', value=RARITY_NAMES.get(part['rarity'], 'Unknown'))
+    e.set_thumbnail(url=weapon['image_url'])
+    await interaction.response.send_message(embed=e)
+
 @tree.command(name='sell', description='ขายชิ้นส่วนตาม ID จากฐานข้อมูล')
 @app_commands.describe(part_id='UUID ของชิ้นส่วน', quantity='จำนวน')
 async def sell(interaction: discord.Interaction, part_id: str, quantity: app_commands.Range[int, 1, 100] = 1):

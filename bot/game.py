@@ -76,3 +76,14 @@ class GameService:
         self.db.table('player_keys').update({color: keys[color]}).eq('player_id', profile['id']).execute()
         self.db.table('player_profiles').update({'credits': profile['credits'] - total}).eq('id', profile['id']).execute()
         return total
+
+    def open_key(self, profile: dict, color: str):
+        if color not in KEY_PRICES: raise ValueError('สีของกุญแจไม่ถูกต้อง')
+        keys = self.keys(profile['id'])
+        if keys[color] < 1: raise ValueError(f'ไม่มี{KEY_LABELS[color]}')
+        keys[color] -= 1
+        self.db.table('player_keys').update({color: keys[color]}).eq('player_id', profile['id']).execute()
+        part = self.choose_part()
+        quantity = self.grant_part(profile, part)
+        self.db.table('player_profiles').update({'total_boxes_opened': profile.get('total_boxes_opened', 0) + 1}).eq('id', profile['id']).execute()
+        return part, quantity
