@@ -24,7 +24,10 @@ class GameService:
         return profile
 
     def count_message(self, profile_id: str):
-        result = self.db.rpc('increment_message_count', {'p_profile_id': profile_id}).execute().data
+        result = self.db.rpc('increment_message_count', {
+            'p_profile_id': profile_id,
+            'p_drop_every': self.drop_every,
+        }).execute().data
         item = result[0] if result else {'new_count': 0, 'reached_drop': False}
         return int(item['new_count']), bool(item['reached_drop'])
 
@@ -45,7 +48,7 @@ class GameService:
         return quantity
 
     def inventory(self, profile_id: str):
-        return self.db.table('player_parts').select('quantity, weapon_parts(id,name,part_type,rarity,sell_price,weapons(name,slug))').eq('player_id', profile_id).order('quantity', desc=True).execute().data
+        return self.db.table('player_parts').select('part_id,quantity, weapon_parts(id,name,part_type,rarity,sell_price,weapons(name,slug))').eq('player_id', profile_id).gt('quantity', 0).order('quantity', desc=True).execute().data
 
     def keys(self, profile_id: str):
         rows = self.db.table('player_keys').select('green,purple,orange').eq('player_id', profile_id).execute().data
@@ -60,7 +63,7 @@ class GameService:
         return {'unique_parts': unique, 'total_parts': total, 'weapons_with_parts': len(weapon_ids), 'total_weapons': len(all_weapons), 'keys': self.keys(profile['id'])}
 
     def sell(self, profile: dict, part_id: str, quantity: int):
-        row = self.db.table('player_parts').select('quantity,weapon_parts(name,sell_price)').eq('player_id', profile['id']).eq('part_id', part_id).single().execute().data
+        row = self.db.table('player_parts').select('quantity,weapon_parts(name,sell_price)').eq('player_id', profile['id']).eq('part_id', part_id).maybe_single().execute().data
         if not row or row['quantity'] < quantity: raise ValueError('Not enough parts')
         value = int(row['weapon_parts']['sell_price']) * quantity
         self.db.table('player_parts').update({'quantity': row['quantity'] - quantity}).eq('player_id', profile['id']).eq('part_id', part_id).execute()

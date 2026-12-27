@@ -105,17 +105,21 @@ alter table public.shop_items enable row level security;
 alter table public.game_transactions enable row level security;
 alter table public.guild_settings enable row level security;
 
-create or replace function public.increment_message_count(p_profile_id uuid)
+create or replace function public.increment_message_count(p_profile_id uuid, p_drop_every integer)
 returns table(new_count integer, reached_drop boolean)
 language plpgsql
 security definer
+set search_path = public
 as $$
 declare c integer;
 begin
+  if p_drop_every is null or p_drop_every <= 0 then
+    raise exception 'p_drop_every must be greater than zero';
+  end if;
   update public.player_profiles
   set message_count = message_count + 1, updated_at = now()
   where id = p_profile_id
   returning message_count into c;
-  return query select c, (c % 20 = 0);
+  return query select c, (c % p_drop_every = 0);
 end;
 $$;

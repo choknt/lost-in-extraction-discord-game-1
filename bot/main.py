@@ -40,7 +40,7 @@ async def on_message(message: discord.Message):
         part = game.choose_part()
         quantity = game.grant_part(profile, part)
         weapon = part['weapons']
-        embed = discord.Embed(title='Weapon Part Drop!', description=f'**{weapon["name"]} — {part["name"]}**\nYou now have: {quantity}\nReceived after {settings.drop_every} messages', color=RARITY_COLORS.get(part['rarity'], 0x5865F2))
+        embed = discord.Embed(title='Weapon Part Drop!', description=f'**{weapon["name"]} — {part["name"]}**\nYou now have: {quantity}\nReceived after {settings.drop_every_messages} messages', color=RARITY_COLORS.get(part['rarity'], 0x5865F2))
         embed.add_field(name='Rarity', value=RARITY_NAMES.get(part['rarity'], 'Unknown'))
         embed.set_thumbnail(url=weapon['image_url'])
         embed.set_footer(text='Lost In Extraction Discord Game 1')
@@ -56,7 +56,7 @@ async def profile(interaction: discord.Interaction, user: discord.Member | None 
         e.set_thumbnail(url=p['avatar_url'])
     e.add_field(name='Credits', value=f'{p["credits"]:,}', inline=True)
     e.add_field(name='Level / XP', value=f'{1 + p["experience"] // 100} / {p["experience"]:,}', inline=True)
-    e.add_field(name='Messages', value=f'{p["message_count"]:,} ({p["message_count"] % settings.drop_every}/{settings.drop_every})', inline=True)
+    e.add_field(name='Messages', value=f'{p["message_count"]:,} ({p["message_count"] % settings.drop_every_messages}/{settings.drop_every_messages})', inline=True)
     e.add_field(name='Parts', value=f'{stats["unique_parts"]} unique / {stats["total_parts"]} total', inline=True)
     e.add_field(name='Weapons with progress', value=f'{stats["weapons_with_parts"]}/{stats["total_weapons"]}', inline=True)
     e.add_field(name='Keys', value=f'Green {stats["keys"]["green"]} · Purple {stats["keys"]["purple"]} · Orange {stats["keys"]["orange"]}', inline=False)
@@ -65,7 +65,7 @@ async def profile(interaction: discord.Interaction, user: discord.Member | None 
 @tree.command(name='inventory', description='View collected weapon parts')
 async def inventory(interaction: discord.Interaction):
     p = await profile_for(interaction); rows = game.inventory(p['id'])
-    if not rows: return await interaction.response.send_message('Your inventory is empty. Send 20 messages to receive your first drop.')
+    if not rows: return await interaction.response.send_message(f'Your inventory is empty. Send {settings.drop_every_messages} messages to receive your first drop.')
     lines = [f'• {r["weapon_parts"]["weapons"]["name"]} — {r["weapon_parts"]["name"]} ×{r["quantity"]} ({RARITY_NAMES.get(r["weapon_parts"]["rarity"], "-")})' for r in rows[:25]]
     await interaction.response.send_message(embed=discord.Embed(title='Part Inventory', description='\n'.join(lines), color=0x22C55E))
 
@@ -96,8 +96,30 @@ async def open_key(interaction: discord.Interaction, color: str):
     e.set_thumbnail(url=weapon['image_url'])
     await interaction.response.send_message(embed=e)
 
-@tree.command(name='sell', description='Sell a part by database ID')
-@app_commands.describe(part_id='The part UUID', quantity='quantity')
+async def part_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+    if not interaction.guild:
+        return []
+    profile = game.ensure_profile(
+        str(interaction.guild.id),
+        str(interaction.user.id),
+        interaction.user.display_name,
+        str(interaction.user.display_avatar.url),
+    )
+    rows = game.inventory(profile['id'])
+    current_lower = current.lower().strip()
+    choices = []
+    for row in rows:
+        part = row.get('weapon_parts') or {}
+        weapon = part.get('weapons') or {}
+        label = f'{weapon.get("name", "Unknown")} — {part.get("name", "Unknown")} ×{row["quantity"]}'
+        if row['quantity'] > 0 and (not current_lower or current_lower in label.lower()):
+            choices.append(app_commands.Choice(name=label[:100], value=part['id']))
+    return choices[:25]
+
+
+@tree.command(name='sell', description='Sell a collected weapon part')
+@app_commands.describe(part_id='Choose a collected part', quantity='quantity')
+@app_commands.autocomplete(part_id=part_autocomplete)
 async def sell(interaction: discord.Interaction, part_id: str, quantity: app_commands.Range[int, 1, 100] = 1):
     p = await profile_for(interaction)
     try: value, name = game.sell(p, part_id, quantity)
