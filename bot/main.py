@@ -134,9 +134,10 @@ async def admin_target_profile(interaction: discord.Interaction, user: discord.M
 async def admin_add_credits(interaction: discord.Interaction, user: discord.Member, amount: app_commands.Range[int, 1, 1_000_000]):
     if not admin_only(interaction):
         return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
     profile = await admin_target_profile(interaction, user)
     balance = game.admin_add_credits(profile, amount)
-    await interaction.response.send_message(
+    await interaction.followup.send(
         f'Added **{amount:,} Credits** to {user.mention}. New balance: **{balance:,} Credits**.',
         ephemeral=True,
     )
@@ -152,9 +153,10 @@ async def admin_add_credits(interaction: discord.Interaction, user: discord.Memb
 async def admin_give_key(interaction: discord.Interaction, user: discord.Member, color: app_commands.Choice[str], quantity: app_commands.Range[int, 1, 100]):
     if not admin_only(interaction):
         return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
     profile = await admin_target_profile(interaction, user)
     new_quantity = game.admin_give_key(profile, color.value, quantity)
-    await interaction.response.send_message(
+    await interaction.followup.send(
         f'Gave **{color.name} ×{quantity}** to {user.mention}. New total: **{new_quantity}**.',
         ephemeral=True,
     )
@@ -177,12 +179,13 @@ async def admin_part_autocomplete(interaction: discord.Interaction, current: str
 async def admin_give_part(interaction: discord.Interaction, user: discord.Member, part_id: str, quantity: app_commands.Range[int, 1, 100]):
     if not admin_only(interaction):
         return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
     profile = await admin_target_profile(interaction, user)
     try:
         part, new_quantity = game.admin_give_part(profile, part_id, quantity)
     except ValueError as ex:
-        return await interaction.response.send_message(str(ex), ephemeral=True)
-    await interaction.response.send_message(
+        return await interaction.followup.send(str(ex), ephemeral=True)
+    await interaction.followup.send(
         f'Gave **{part["weapons"]["name"]} — {part["name"]} ×{quantity}** to {user.mention}. New total: **{new_quantity}**.',
         ephemeral=True,
     )
@@ -195,9 +198,10 @@ async def admin_reset_player(interaction: discord.Interaction, user: discord.Mem
         return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
     if not confirm:
         return await interaction.response.send_message('This deletes the player inventory, keys, credits progress, and message progress. Run the command again with `confirm: True`.', ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
     profile = await admin_target_profile(interaction, user)
     game.admin_reset_player(profile)
-    await interaction.response.send_message(f'Reset game progress for {user.mention}. Starting credits restored to 500.', ephemeral=True)
+    await interaction.followup.send(f'Reset game progress for {user.mention}. Starting credits restored to 500.', ephemeral=True)
 
 
 @tree.command(name='admin-view-player', description='Admin: view a player game summary')
@@ -205,6 +209,7 @@ async def admin_reset_player(interaction: discord.Interaction, user: discord.Mem
 async def admin_view_player(interaction: discord.Interaction, user: discord.Member):
     if not admin_only(interaction):
         return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
     profile = await admin_target_profile(interaction, user)
     summary = game.admin_player_summary(profile)
     keys = summary['keys']
@@ -219,7 +224,7 @@ async def admin_view_player(interaction: discord.Interaction, user: discord.Memb
         f'**Parts:** {summary["unique_parts"]} unique / {summary["total_parts"]} total\n'
         f'**Keys:** Green {keys["green"]} · Purple {keys["purple"]} · Orange {keys["orange"]}'
     )
-    await interaction.response.send_message(view=v2_view(content, color=0xEF4444), ephemeral=True)
+    await interaction.followup.send(view=v2_view(content, color=0xEF4444), ephemeral=True)
 
 
 @tree.command(name='profile', description='View a profile and collection progress')
