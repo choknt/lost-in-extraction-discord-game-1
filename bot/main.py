@@ -87,12 +87,14 @@ async def on_message(message: discord.Message):
         return
 
     weapon = part['weapons']
+    owned_parts, total_parts = game.collection_progress(profile['id'], part['weapon_id'])
     content = (
         '# Weapon Part Drop!\n'
         f'**{weapon["name"]} — {part["name"]}**\n\n'
         f'**Player:** {message.author.mention}\n'
         f'**Rarity:** {RARITY_NAMES.get(part["rarity"], "Unknown")}\n'
         f'**Quantity owned:** {quantity}\n'
+        f'**Weapon collection:** {owned_parts}/{total_parts} parts\n'
         f'*A drop was triggered after {settings.drop_every_messages} community messages.*'
     )
     await drop_channel.send(view=v2_view(
@@ -255,8 +257,10 @@ async def inventory(interaction: discord.Interaction):
             f'Your inventory is empty. Send {settings.drop_every_messages} messages to receive your first drop.',
             ephemeral=True,
         )
+    progress = game.inventory_progress(p['id'], rows)
     lines = [
         f'• {r["weapon_parts"]["weapons"]["name"]} — {r["weapon_parts"]["name"]} ×{r["quantity"]} '
+        f'({progress.get(r["weapon_parts"].get("weapon_id"), (0, 0))[0]}/{progress.get(r["weapon_parts"].get("weapon_id"), (0, 0))[1]} parts) '
         f'({RARITY_NAMES.get(r["weapon_parts"]["rarity"], "-")})'
         for r in rows[:25]
     ]
@@ -285,19 +289,22 @@ async def buy(interaction: discord.Interaction, color: str, quantity: app_comman
 @tree.command(name='open-key', description='Use a key to open a random part box')
 @app_commands.describe(color='green, purple, or orange')
 async def open_key(interaction: discord.Interaction, color: str):
+    await interaction.response.defer()
     p = await profile_for(interaction)
     try:
         part, quantity = game.open_key(p, color.lower())
     except ValueError as ex:
-        return await interaction.response.send_message(str(ex), ephemeral=True)
+        return await interaction.followup.send(str(ex), ephemeral=True)
     weapon = part['weapons']
+    owned_parts, total_parts = game.collection_progress(p['id'], part['weapon_id'])
     content = (
         '# Key Opened!\n'
         f'**{weapon["name"]} — {part["name"]}**\n\n'
         f'**Rarity:** {RARITY_NAMES.get(part["rarity"], "Unknown")}\n'
-        f'**Quantity owned:** {quantity}'
+        f'**Quantity owned:** {quantity}\n'
+        f'**Weapon collection:** {owned_parts}/{total_parts} parts'
     )
-    await interaction.response.send_message(view=v2_view(
+    await interaction.followup.send(view=v2_view(
         content,
         color=RARITY_COLORS.get(part['rarity'], 0x5865F2),
         image_url=weapon['image_url'],

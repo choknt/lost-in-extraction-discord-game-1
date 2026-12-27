@@ -169,7 +169,34 @@ class GameService:
         return quantity
 
     def inventory(self, profile_id: str):
-        return self.db.table('player_parts').select('part_id,quantity, weapon_parts(id,name,part_type,rarity,sell_price,weapons(name,slug))').eq('player_id', profile_id).gt('quantity', 0).order('quantity', desc=True).execute().data
+        return self.db.table('player_parts').select('part_id,quantity, weapon_parts(id,weapon_id,name,part_type,rarity,sell_price,weapons(name,slug))').eq('player_id', profile_id).gt('quantity', 0).order('quantity', desc=True).execute().data
+
+    def collection_progress(self, profile_id: str, weapon_id: str):
+        """Return unique owned parts / total parts for one weapon."""
+        all_parts = (self.db.table('weapon_parts')
+                     .select('id')
+                     .eq('weapon_id', weapon_id)
+                     .execute().data)
+        part_ids = [row['id'] for row in all_parts]
+        if not part_ids:
+            return 0, 0
+        owned = (self.db.table('player_parts')
+                 .select('part_id')
+                 .eq('player_id', profile_id)
+                 .in_('part_id', part_ids)
+                 .gt('quantity', 0)
+                 .execute().data)
+        return len({row['part_id'] for row in owned}), len(part_ids)
+
+    def inventory_progress(self, profile_id: str, rows: list[dict]):
+        """Build progress values for inventory rows, grouped by weapon."""
+        progress = {}
+        for row in rows:
+            part = row.get('weapon_parts') or {}
+            weapon_id = part.get('weapon_id')
+            if weapon_id and weapon_id not in progress:
+                progress[weapon_id] = self.collection_progress(profile_id, weapon_id)
+        return progress
 
     def keys(self, profile_id: str):
         rows = self.db.table('player_keys').select('green,purple,orange').eq('player_id', profile_id).execute().data
