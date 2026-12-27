@@ -53,6 +53,105 @@ class GameService:
             'enabled': True,
         }, on_conflict='guild_id').execute().data)
 
+    def admin_add_credits(self, profile: dict, amount: int):
+        new_balance = int(profile['credits']) + amount
+        self.db.table('player_profiles').update({'credits': new_balance}).eq('id', profile['id']).execute()
+        self.db.table('game_transactions').insert({
+            'guild_id': profile['guild_id'],
+            'discord_user_id': profile['discord_user_id'],
+            'transaction_type': 'admin_add_credits',
+            'quantity': 1,
+            'credits_delta': amount,
+            'metadata': {'admin_action': True},
+        }).execute()
+        return new_balance
+
+    def admin_give_key(self, profile: dict, color: str, quantity: int):
+        if color not in KEY_LABELS:
+            raise ValueError('Invalid key color')
+        keys = self.keys(profile['id'])
+        new_quantity = keys[color] + quantity
+        self.db.table('player_keys').update({color: new_quantity}).eq('player_id', profile['id']).execute()
+        self.db.table('game_transactions').insert({
+            'guild_id': profile['guild_id'],
+            'discord_user_id': profile['discord_user_id'],
+            'transaction_type': 'admin_give_key',
+            'item_slug': color,
+            'quantity': quantity,
+            'metadata': {'admin_action': True},
+        }).execute()
+        return new_quantity
+
+    def all_parts(self, search: str = ''):
+        query = (self.db.table('weapon_parts')
+                 .select('id,name,part_type,rarity,weapons(name)')
+                 .order('name'))
+        rows = query.execute().data
+        search_lower = search.lower().strip()
+        if search_lower:
+            rows = [row for row in rows if search_lower in f'{row["weapons"]["name"]} {row["name"]}'.lower()]
+        return rows
+
+    def admin_give_part(self, profile: dict, part_id: str, quantity: int):
+        part_result = (self.db.table('weapon_parts')
+                       .select('id,name,part_type,rarity,weapons(name,slug)')
+                       .eq('id', part_id)
+                       .maybe_single()
+                       .execute())
+        part = part_result.data if part_result else None
+        if not part:
+            raise ValueError('Weapon part not found')
+        current = (self.db.table('player_parts').select('quantity')
+                   .eq('player_id', profile['id']).eq('part_id', part_id).execute().data)
+        new_quantity = (current[0]['quantity'] if current else 0) + quantity
+        self.db.table('player_parts').upsert({
+            'player_id': profile['id'], 'part_id': part_id, 'quantity': new_quantity,
+        }, on_conflict='player_id,part_id').execute()
+        self.db.table('game_transactions').insert({
+            'guild_id': profile['guild_id'],
+            'discord_user_id': profile['discord_user_id'],
+            'transaction_type': 'admin_give_part',
+            'item_slug': part['weapons']['slug'],
+            'quantity': quantity,
+            'metadata': {'admin_action': True, 'part_id': part_id},
+        }).execute()
+        return part, new_quantity
+
+    def admin_reset_player(self, profile: dict):
+        self.db.table('player_parts').delete().eq('player_id', profile['id']).execute()
+        self.db.table('player_keys').upsert({
+            'player_id': profile['id'], 'green': 0, 'purple': 0, 'orange': 0,
+        }, on_conflict='player_id').execute()
+        reset_values = {
+            'credits': 500,
+            'message_count': 0,
+            'total_drops': 0,
+            'total_boxes_opened': 0,
+            'experience': 0,
+        }
+        self.db.table('player_profiles').update(reset_values).eq('id', profile['id']).execute()
+        self.db.table('game_transactions').insert({
+            'guild_id': profile['guild_id'],
+            'discord_user_id': profile['discord_user_id'],
+            'transaction_type': 'admin_reset_player',
+            'metadata': {'admin_action': True},
+        }).execute()
+
+    def admin_player_summary(self, profile: dict):
+        stats = self.profile_stats(profile)
+        return {
+            'display_name': profile['display_name'],
+            'discord_user_id': profile['discord_user_id'],
+            'credits': profile['credits'],
+            'message_count': profile['message_count'],
+            'total_drops': profile['total_drops'],
+            'total_boxes_opened': profile['total_boxes_opened'],
+            'experience': profile['experience'],
+            'unique_parts': stats['unique_parts'],
+            'total_parts': stats['total_parts'],
+            'keys': stats['keys'],
+        }
+
     def choose_part(self):
         weights = [1] * 55 + [2] * 25 + [3] * 13 + [4] * 6 + [5] * 1
         rarity = random.choice(weights)

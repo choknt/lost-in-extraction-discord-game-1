@@ -116,6 +116,112 @@ async def set_drop_channel(interaction: discord.Interaction, channel: discord.Te
     )
 
 
+def admin_only(interaction: discord.Interaction) -> bool:
+    return bool(interaction.guild) and is_game_admin(interaction)
+
+
+async def admin_target_profile(interaction: discord.Interaction, user: discord.Member | discord.User):
+    return game.ensure_profile(
+        str(interaction.guild.id),
+        str(user.id),
+        user.display_name,
+        str(user.display_avatar.url),
+    )
+
+
+@tree.command(name='admin-add-credits', description='Admin: add credits to a player')
+@app_commands.describe(user='The player to receive credits', amount='Credits to add')
+async def admin_add_credits(interaction: discord.Interaction, user: discord.Member, amount: app_commands.Range[int, 1, 1_000_000]):
+    if not admin_only(interaction):
+        return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
+    profile = await admin_target_profile(interaction, user)
+    balance = game.admin_add_credits(profile, amount)
+    await interaction.response.send_message(
+        f'Added **{amount:,} Credits** to {user.mention}. New balance: **{balance:,} Credits**.',
+        ephemeral=True,
+    )
+
+
+@tree.command(name='admin-give-key', description='Admin: give keys to a player')
+@app_commands.describe(user='The player to receive keys', color='green, purple, or orange', quantity='Number of keys')
+@app_commands.choices(color=[
+    app_commands.Choice(name='Green Key', value='green'),
+    app_commands.Choice(name='Purple Key', value='purple'),
+    app_commands.Choice(name='Orange Key', value='orange'),
+])
+async def admin_give_key(interaction: discord.Interaction, user: discord.Member, color: app_commands.Choice[str], quantity: app_commands.Range[int, 1, 100]):
+    if not admin_only(interaction):
+        return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
+    profile = await admin_target_profile(interaction, user)
+    new_quantity = game.admin_give_key(profile, color.value, quantity)
+    await interaction.response.send_message(
+        f'Gave **{color.name} ×{quantity}** to {user.mention}. New total: **{new_quantity}**.',
+        ephemeral=True,
+    )
+
+
+async def admin_part_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+    if not admin_only(interaction):
+        return []
+    choices = []
+    for row in game.all_parts(current)[:25]:
+        weapon = row.get('weapons') or {}
+        label = f'{weapon.get("name", "Unknown")} — {row["name"]} ({RARITY_NAMES.get(row["rarity"], "Unknown")})'
+        choices.append(app_commands.Choice(name=label[:100], value=row['id']))
+    return choices
+
+
+@tree.command(name='admin-give-part', description='Admin: give a weapon part to a player')
+@app_commands.describe(user='The player to receive the part', part_id='Weapon part', quantity='Number of parts')
+@app_commands.autocomplete(part_id=admin_part_autocomplete)
+async def admin_give_part(interaction: discord.Interaction, user: discord.Member, part_id: str, quantity: app_commands.Range[int, 1, 100]):
+    if not admin_only(interaction):
+        return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
+    profile = await admin_target_profile(interaction, user)
+    try:
+        part, new_quantity = game.admin_give_part(profile, part_id, quantity)
+    except ValueError as ex:
+        return await interaction.response.send_message(str(ex), ephemeral=True)
+    await interaction.response.send_message(
+        f'Gave **{part["weapons"]["name"]} — {part["name"]} ×{quantity}** to {user.mention}. New total: **{new_quantity}**.',
+        ephemeral=True,
+    )
+
+
+@tree.command(name='admin-reset-player', description='Admin: reset a player collection and progress')
+@app_commands.describe(user='The player to reset', confirm='Set to True to confirm the destructive reset')
+async def admin_reset_player(interaction: discord.Interaction, user: discord.Member, confirm: bool = False):
+    if not admin_only(interaction):
+        return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
+    if not confirm:
+        return await interaction.response.send_message('This deletes the player inventory, keys, credits progress, and message progress. Run the command again with `confirm: True`.', ephemeral=True)
+    profile = await admin_target_profile(interaction, user)
+    game.admin_reset_player(profile)
+    await interaction.response.send_message(f'Reset game progress for {user.mention}. Starting credits restored to 500.', ephemeral=True)
+
+
+@tree.command(name='admin-view-player', description='Admin: view a player game summary')
+@app_commands.describe(user='The player to inspect')
+async def admin_view_player(interaction: discord.Interaction, user: discord.Member):
+    if not admin_only(interaction):
+        return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
+    profile = await admin_target_profile(interaction, user)
+    summary = game.admin_player_summary(profile)
+    keys = summary['keys']
+    content = (
+        f'# Admin Player View: {summary["display_name"]}\n\n'
+        f'**Discord ID:** `{summary["discord_user_id"]}`\n'
+        f'**Credits:** {summary["credits"]:,}\n'
+        f'**Messages:** {summary["message_count"]:,}\n'
+        f'**Total drops:** {summary["total_drops"]:,}\n'
+        f'**Boxes opened:** {summary["total_boxes_opened"]:,}\n'
+        f'**Experience:** {summary["experience"]:,}\n'
+        f'**Parts:** {summary["unique_parts"]} unique / {summary["total_parts"]} total\n'
+        f'**Keys:** Green {keys["green"]} · Purple {keys["purple"]} · Orange {keys["orange"]}'
+    )
+    await interaction.response.send_message(view=v2_view(content, color=0xEF4444), ephemeral=True)
+
+
 @tree.command(name='profile', description='View a profile and collection progress')
 @app_commands.describe(user='The player to view')
 async def profile(interaction: discord.Interaction, user: discord.Member | None = None):

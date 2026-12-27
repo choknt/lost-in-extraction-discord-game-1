@@ -15,6 +15,11 @@ The bot counts every message sent by a human member, including short messages an
 - `/open-key <green|purple|orange>` — Open one key and receive a random part.
 - `/sell <part> [quantity]` — Select a collected part with autocomplete and sell it for credits.
 - `/set-drop-channel <channel>` — Configure the single announcement channel for weapon drops. Restricted to the configured game administrator.
+- `/admin-add-credits <user> <amount>` — Add credits to a player. Game administrator only.
+- `/admin-give-key <user> <color> <quantity>` — Give green, purple, or orange keys. Game administrator only.
+- `/admin-give-part <user> <part> <quantity>` — Give a weapon part using autocomplete. Game administrator only.
+- `/admin-reset-player <user> <confirm>` — Reset a player's parts, keys, credits, XP, and message progress. Requires `confirm: True`. Game administrator only.
+- `/admin-view-player <user>` — View a private player summary. Game administrator only.
 
 The current game administrator is Discord user ID `770227564442026024`. After deployment, that user should run `/set-drop-channel #your-drop-channel` once in the target server. Messages continue to be counted across the server, but drops are announced only in the configured channel.
 
