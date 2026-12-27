@@ -20,5 +20,7 @@ services:
         value: dtpvjdolt
       - key: DROP_EVERY_MESSAGES
         value: "20"
+      - key: DISCORD_ADMIN_USER_ID
+        value: "770227564442026024"
       - key: LOG_LEVEL
         value: INFO

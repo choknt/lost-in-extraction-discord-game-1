@@ -32,6 +32,27 @@ class GameService:
         item = result[0] if result else {'new_count': 0, 'reached_drop': False}
         return int(item['new_count']), bool(item['reached_drop'])
 
+    def guild_settings(self, guild_id: str):
+        result = (self.db.table('guild_settings')
+                  .select('guild_id,drop_channel_id,messages_per_drop,enabled')
+                  .eq('guild_id', guild_id)
+                  .maybe_single()
+                  .execute())
+        return result.data if result and result.data else {
+            'guild_id': guild_id,
+            'drop_channel_id': None,
+            'messages_per_drop': self.drop_every,
+            'enabled': True,
+        }
+
+    def set_drop_channel(self, guild_id: str, channel_id: str):
+        return (self.db.table('guild_settings').upsert({
+            'guild_id': guild_id,
+            'drop_channel_id': channel_id,
+            'messages_per_drop': self.drop_every,
+            'enabled': True,
+        }, on_conflict='guild_id').execute().data)
+
     def choose_part(self):
         weights = [1] * 55 + [2] * 25 + [3] * 13 + [4] * 6 + [5] * 1
         rarity = random.choice(weights)

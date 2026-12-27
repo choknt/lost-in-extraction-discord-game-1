@@ -20,10 +20,32 @@ intents.messages = True
 bot = discord.Client(intents=intents)
 tree = app_commands.CommandTree(bot)
 
+
+def is_game_admin(interaction: discord.Interaction) -> bool:
+    return interaction.user.id == settings.discord_admin_user_id
+
+
+def v2_view(content: str, *, color: int = 0x5865F2, image_url: str | None = None) -> discord.ui.LayoutView:
+    """Build a Discord Components V2 message view."""
+    view = discord.ui.LayoutView(timeout=None)
+    children: list[discord.ui.Item] = [discord.ui.TextDisplay(content)]
+    if image_url:
+        children.extend([
+            discord.ui.Separator(),
+            discord.ui.Section(
+                discord.ui.TextDisplay('Artwork from the Lost In Extraction collection.'),
+                accessory=discord.ui.Thumbnail(image_url),
+            ),
+        ])
+    view.add_item(discord.ui.Container(*children, accent_color=color))
+    return view
+
+
 async def profile_for(interaction: discord.Interaction, user: discord.Member | discord.User | None = None):
     target = user or interaction.user
     avatar = str(target.display_avatar.url) if target.display_avatar else None
     return game.ensure_profile(str(interaction.guild_id), str(target.id), target.display_name, avatar)
+
 
 @bot.event
 async def on_ready():
@@ -35,57 +57,119 @@ async def on_ready():
         await tree.sync()
     logging.info('Logged in as %s', bot.user)
 
+
 @bot.event
 async def on_message(message: discord.Message):
     if message.author.bot or not message.guild:
         return
-    profile = game.ensure_profile(str(message.guild.id), str(message.author.id), message.author.display_name, str(message.author.display_avatar.url))
-    count, reached = game.count_message(profile['id'])
-    if reached:
-        part = game.choose_part()
-        quantity = game.grant_part(profile, part)
-        weapon = part['weapons']
-        embed = discord.Embed(title='Weapon Part Drop!', description=f'**{weapon["name"]} — {part["name"]}**\nYou now have: {quantity}\nReceived after {settings.drop_every_messages} messages', color=RARITY_COLORS.get(part['rarity'], 0x5865F2))
-        embed.add_field(name='Rarity', value=RARITY_NAMES.get(part['rarity'], 'Unknown'))
-        embed.set_thumbnail(url=weapon['image_url'])
-        embed.set_footer(text='Lost In Extraction Discord Game 1')
-        await message.channel.send(embed=embed)
+
+    profile = game.ensure_profile(
+        str(message.guild.id),
+        str(message.author.id),
+        message.author.display_name,
+        str(message.author.display_avatar.url),
+    )
+    _, reached = game.count_message(profile['id'])
+    if not reached:
+        return
+
+    part = game.choose_part()
+    quantity = game.grant_part(profile, part)
+    guild_settings = game.guild_settings(str(message.guild.id))
+    drop_channel_id = guild_settings.get('drop_channel_id')
+    if not drop_channel_id:
+        logging.warning('No drop channel configured for guild %s; drop was saved but not announced', message.guild.id)
+        return
+
+    drop_channel = message.guild.get_channel(int(drop_channel_id))
+    if not isinstance(drop_channel, discord.TextChannel):
+        logging.warning('Configured drop channel %s is unavailable in guild %s', drop_channel_id, message.guild.id)
+        return
+
+    weapon = part['weapons']
+    content = (
+        '# Weapon Part Drop!\n'
+        f'**{weapon["name"]} — {part["name"]}**\n\n'
+        f'**Player:** {message.author.mention}\n'
+        f'**Rarity:** {RARITY_NAMES.get(part["rarity"], "Unknown")}\n'
+        f'**Quantity owned:** {quantity}\n'
+        f'*A drop was triggered after {settings.drop_every_messages} community messages.*'
+    )
+    await drop_channel.send(view=v2_view(
+        content,
+        color=RARITY_COLORS.get(part['rarity'], 0x5865F2),
+        image_url=weapon['image_url'],
+    ))
+
+
+@tree.command(name='set-drop-channel', description='Set the channel where weapon drops are announced')
+@app_commands.describe(channel='The text channel for all weapon drop announcements')
+async def set_drop_channel(interaction: discord.Interaction, channel: discord.TextChannel):
+    if not is_game_admin(interaction):
+        return await interaction.response.send_message('Only the configured game administrator can use this command.', ephemeral=True)
+    if not interaction.guild:
+        return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
+    game.set_drop_channel(str(interaction.guild.id), str(channel.id))
+    await interaction.response.send_message(
+        f'Weapon drops will now be announced in {channel.mention}.',
+        ephemeral=True,
+    )
+
 
 @tree.command(name='profile', description='View a profile and collection progress')
 @app_commands.describe(user='The player to view')
 async def profile(interaction: discord.Interaction, user: discord.Member | None = None):
-    if not interaction.guild: return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
-    p = await profile_for(interaction, user); stats = game.profile_stats(p)
-    e = discord.Embed(title=f'Profile {p["display_name"]}', color=0x5865F2)
-    if p.get('avatar_url'):
-        e.set_thumbnail(url=p['avatar_url'])
-    e.add_field(name='Credits', value=f'{p["credits"]:,}', inline=True)
-    e.add_field(name='Level / XP', value=f'{1 + p["experience"] // 100} / {p["experience"]:,}', inline=True)
-    e.add_field(name='Messages', value=f'{p["message_count"]:,} ({p["message_count"] % settings.drop_every_messages}/{settings.drop_every_messages})', inline=True)
-    e.add_field(name='Parts', value=f'{stats["unique_parts"]} unique / {stats["total_parts"]} total', inline=True)
-    e.add_field(name='Weapons with progress', value=f'{stats["weapons_with_parts"]}/{stats["total_weapons"]}', inline=True)
-    e.add_field(name='Keys', value=f'Green {stats["keys"]["green"]} · Purple {stats["keys"]["purple"]} · Orange {stats["keys"]["orange"]}', inline=False)
-    await interaction.response.send_message(embed=e)
+    if not interaction.guild:
+        return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
+    p = await profile_for(interaction, user)
+    stats = game.profile_stats(p)
+    content = (
+        f'# Profile: {p["display_name"]}\n\n'
+        f'**Credits:** {p["credits"]:,}\n'
+        f'**Level / XP:** {1 + p["experience"] // 100} / {p["experience"]:,}\n'
+        f'**Messages:** {p["message_count"]:,} ({p["message_count"] % settings.drop_every_messages}/{settings.drop_every_messages})\n'
+        f'**Parts:** {stats["unique_parts"]} unique / {stats["total_parts"]} total\n'
+        f'**Weapons with progress:** {stats["weapons_with_parts"]}/{stats["total_weapons"]}\n'
+        f'**Keys:** Green {stats["keys"]["green"]} · Purple {stats["keys"]["purple"]} · Orange {stats["keys"]["orange"]}'
+    )
+    await interaction.response.send_message(view=v2_view(content))
+
 
 @tree.command(name='inventory', description='View collected weapon parts')
 async def inventory(interaction: discord.Interaction):
-    p = await profile_for(interaction); rows = game.inventory(p['id'])
-    if not rows: return await interaction.response.send_message(f'Your inventory is empty. Send {settings.drop_every_messages} messages to receive your first drop.')
-    lines = [f'• {r["weapon_parts"]["weapons"]["name"]} — {r["weapon_parts"]["name"]} ×{r["quantity"]} ({RARITY_NAMES.get(r["weapon_parts"]["rarity"], "-")})' for r in rows[:25]]
-    await interaction.response.send_message(embed=discord.Embed(title='Part Inventory', description='\n'.join(lines), color=0x22C55E))
+    p = await profile_for(interaction)
+    rows = game.inventory(p['id'])
+    if not rows:
+        return await interaction.response.send_message(
+            f'Your inventory is empty. Send {settings.drop_every_messages} messages to receive your first drop.',
+            ephemeral=True,
+        )
+    lines = [
+        f'• {r["weapon_parts"]["weapons"]["name"]} — {r["weapon_parts"]["name"]} ×{r["quantity"]} '
+        f'({RARITY_NAMES.get(r["weapon_parts"]["rarity"], "-")})'
+        for r in rows[:25]
+    ]
+    await interaction.response.send_message(view=v2_view('# Part Inventory\n\n' + '\n'.join(lines), color=0x22C55E))
+
 
 @tree.command(name='shop', description='View the key shop and prices')
 async def shop(interaction: discord.Interaction):
     lines = [f'**{KEY_LABELS[c]}** — {KEY_PRICES[c]:,} Credits' for c in KEY_PRICES]
-    await interaction.response.send_message(embed=discord.Embed(title='Shop', description='\n'.join(lines) + '\n\nUse `/buy color quantity` to purchase keys.', color=0xF59E0B))
+    content = '# Key Shop\n\n' + '\n'.join(lines) + '\n\nUse `/buy color quantity` to purchase keys.'
+    await interaction.response.send_message(view=v2_view(content, color=0xF59E0B))
+
 
 @tree.command(name='buy', description='Buy keys from the shop')
 @app_commands.describe(color='green, purple, or orange', quantity='quantity')
 async def buy(interaction: discord.Interaction, color: str, quantity: app_commands.Range[int, 1, 10] = 1):
     p = await profile_for(interaction)
-    try: total = game.buy_key(p, color.lower(), quantity)
-    except ValueError as ex: return await interaction.response.send_message(str(ex), ephemeral=True)
-    await interaction.response.send_message(f'Bought {KEY_LABELS[color.lower()]} ×{quantity} successfully. Spent {total:,} Credits')
+    try:
+        total = game.buy_key(p, color.lower(), quantity)
+    except ValueError as ex:
+        return await interaction.response.send_message(str(ex), ephemeral=True)
+    content = f'# Purchase Complete\n\nBought **{KEY_LABELS[color.lower()]} ×{quantity}**.\nSpent **{total:,} Credits**.'
+    await interaction.response.send_message(view=v2_view(content, color=0x22C55E))
+
 
 @tree.command(name='open-key', description='Use a key to open a random part box')
 @app_commands.describe(color='green, purple, or orange')
@@ -96,10 +180,18 @@ async def open_key(interaction: discord.Interaction, color: str):
     except ValueError as ex:
         return await interaction.response.send_message(str(ex), ephemeral=True)
     weapon = part['weapons']
-    e = discord.Embed(title='Key Opened!', description=f'**{weapon["name"]} — {part["name"]}**\nYou now have {quantity} of this part', color=RARITY_COLORS.get(part['rarity'], 0x5865F2))
-    e.add_field(name='Rarity', value=RARITY_NAMES.get(part['rarity'], 'Unknown'))
-    e.set_thumbnail(url=weapon['image_url'])
-    await interaction.response.send_message(embed=e)
+    content = (
+        '# Key Opened!\n'
+        f'**{weapon["name"]} — {part["name"]}**\n\n'
+        f'**Rarity:** {RARITY_NAMES.get(part["rarity"], "Unknown")}\n'
+        f'**Quantity owned:** {quantity}'
+    )
+    await interaction.response.send_message(view=v2_view(
+        content,
+        color=RARITY_COLORS.get(part['rarity'], 0x5865F2),
+        image_url=weapon['image_url'],
+    ))
+
 
 async def part_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
     if not interaction.guild:
@@ -127,9 +219,15 @@ async def part_autocomplete(interaction: discord.Interaction, current: str) -> l
 @app_commands.autocomplete(part_id=part_autocomplete)
 async def sell(interaction: discord.Interaction, part_id: str, quantity: app_commands.Range[int, 1, 100] = 1):
     p = await profile_for(interaction)
-    try: value, name = game.sell(p, part_id, quantity)
-    except ValueError as ex: return await interaction.response.send_message(str(ex), ephemeral=True)
-    await interaction.response.send_message(f'Sold {name} ×{quantity} and received {value:,} Credits')
+    try:
+        value, name = game.sell(p, part_id, quantity)
+    except ValueError as ex:
+        return await interaction.response.send_message(str(ex), ephemeral=True)
+    await interaction.response.send_message(view=v2_view(
+        f'# Sale Complete\n\nSold **{name} ×{quantity}**.\nReceived **{value:,} Credits**.',
+        color=0x22C55E,
+    ))
+
 
 class HealthHandler(BaseHTTPRequestHandler):
     def _send_health_headers(self, body: bytes):

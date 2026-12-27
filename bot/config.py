@@ -14,6 +14,7 @@ class Settings:
     supabase_key: str
     cloudinary_cloud_name: str
     drop_every_messages: int
+    discord_admin_user_id: int
 
     @classmethod
     def from_env(cls):
@@ -30,6 +31,7 @@ class Settings:
             supabase_key=os.environ['SUPABASE_KEY'],
             cloudinary_cloud_name=os.getenv('CLOUDINARY_CLOUD_NAME', 'dtpvjdolt'),
             drop_every_messages=int(os.getenv('DROP_EVERY_MESSAGES', '20')),
+            discord_admin_user_id=int(os.getenv('DISCORD_ADMIN_USER_ID', '770227564442026024')),
         )
 
     def cloudinary_url(self, slug: str) -> str:
