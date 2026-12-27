@@ -1,4 +1,9 @@
+import json
 import logging
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 import discord
 from discord import app_commands
 from supabase import create_client
@@ -126,4 +131,31 @@ async def sell(interaction: discord.Interaction, part_id: str, quantity: app_com
     except ValueError as ex: return await interaction.response.send_message(str(ex), ephemeral=True)
     await interaction.response.send_message(f'Sold {name} ×{quantity} and received {value:,} Credits')
 
-bot.run(settings.discord_token)
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path not in ('/', '/health'):
+            self.send_error(404)
+            return
+        body = json.dumps({'status': 'ok', 'service': 'lost-in-extraction-discord-game-1'}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        logging.info('Health request: %s', format % args)
+
+
+def start_health_server():
+    port = int(os.getenv('PORT', '8080'))
+    server = ThreadingHTTPServer(('0.0.0.0', port), HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, name='health-server', daemon=True)
+    thread.start()
+    logging.info('Health server listening on port %s', port)
+    return server
+
+
+def run():
+    start_health_server()
+    bot.run(settings.discord_token)
