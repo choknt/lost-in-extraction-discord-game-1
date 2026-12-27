@@ -1,24 +1,27 @@
 # Review checklist
 
-## ทำแล้ว
+## Completed
 
-- [x] สร้าง schema Supabase
-- [x] Seed ปืนจาก Wiki 35 รายการ
-- [x] Seed ชิ้นส่วน 6 ประเภทต่อปืน รวม 210 รายการ
-- [x] อัปโหลดรูปปืน 35 รูปเข้า Cloudinary
-- [x] เชื่อม image URL จาก Cloudinary ใน `weapons.image_url`
-- [x] นับข้อความด้วย atomic database function
-- [x] ทำโปรไฟล์ คลัง ดรอป ร้านค้า ซื้อกุญแจ และขายชิ้นส่วน
-- [x] ตรวจ syntax ด้วย `compileall`
+- [x] Created the Supabase schema.
+- [x] Seeded 35 weapons from the Wiki.
+- [x] Seeded six parts per weapon, for 210 parts total.
+- [x] Uploaded 35 weapon images to Cloudinary.
+- [x] Connected Cloudinary image URLs to Supabase.
+- [x] Added an atomic message counter.
+- [x] Added profiles, inventory, drops, shop, key purchases, key opening, and part selling.
+- [x] Added English user-facing copy.
+- [x] Added a Render Background Worker Blueprint.
+- [x] Added Manus to the Contributors section.
+- [x] Verified Python syntax with `compileall`.
 
-## ควรทำต่อก่อน production
+## Before production
 
-- [ ] เปิด Message Content Intent ใน Discord Developer Portal
-- [ ] ทดสอบคำสั่งในเซิร์ฟเวอร์จริงโดยใช้ test guild
-- [ ] เพิ่มระบบเปิดกุญแจจริงและระบบ pity/guarantee
-- [ ] เพิ่มการประกอบปืนเมื่อชิ้นส่วนครบ 6 ประเภท
-- [ ] เปลี่ยนจาก policy `using (true)` เป็น RLS/RPC ที่จำกัดสิทธิ์
-- [ ] ใช้ service-role key เฉพาะฝั่ง bot server และไม่ใส่ใน client
-- [ ] เพิ่ม rate limit, retry, logging และ transaction locking
-- [ ] ตรวจสิทธิ์การใช้รูปภาพจาก Wiki ก่อนเปิดสาธารณะ
-- [ ] เพิ่ม automated tests สำหรับ drop probability และการซื้อขาย
+- [ ] Enable Message Content Intent in the Discord Developer Portal.
+- [ ] Test slash commands in a dedicated test guild.
+- [ ] Add weapon assembly when all six parts are collected.
+- [ ] Add direct part purchases and a rotating shop.
+- [ ] Replace broad MVP policies with strict RLS/RPC permissions.
+- [ ] Keep a service-role key only on the bot server if it is needed.
+- [ ] Add rate limits, retries, logging, monitoring, and transaction locking.
+- [ ] Add automated tests for drop probabilities and economy operations.
+- [ ] Verify artwork licensing before public or commercial operation.

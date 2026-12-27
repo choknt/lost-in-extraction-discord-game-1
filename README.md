@@ -1,52 +1,53 @@
 # Lost In Extraction Discord Game 1
 
-Discord game bot สำหรับสะสมชิ้นส่วนปืนจากการพูดคุยในเซิร์ฟเวอร์ โดยมี Supabase เป็นฐานข้อมูลและ Cloudinary เป็นที่เก็บรูปภาพปืน
+An English-language Discord collectible game bot for collecting weapon parts through community conversations. Supabase stores game data, while Cloudinary stores weapon artwork.
 
-## โปรเจกต์นี้ทำอะไร
+## What this project does
 
-- นับทุกข้อความของสมาชิก (รวมข้อความสั้นและข้อความสแปมตามที่กำหนด) ยกเว้นข้อความจากบอท
-- ครบทุก 20 ข้อความ จะสุ่มดรอปชิ้นส่วนปืนหรือรางวัลโบนัส
-- แสดงโปรไฟล์ผู้เล่นและความคืบหน้าการสะสม
-- แสดงคลังชิ้นส่วนและจำนวนที่มี
-- รองรับชิ้นส่วนซ้ำ และขายเป็นเครดิต
-- รองรับกุญแจสีเขียว ม่วง และส้มสำหรับเปิดกล่องสุ่ม
-- มีร้านค้าพื้นฐานสำหรับซื้อกุญแจและชิ้นส่วน
-- เก็บข้อมูลเกมใน Supabase
-- ใช้ URL รูปปืนจาก Cloudinary ใน Discord Embed
+The bot counts every message sent by a human member, including short messages and spam messages, while ignoring messages sent by bots. Every 20 counted messages trigger a randomized weapon-part drop. Players can inspect their profile and collection progress, keep duplicate parts, sell parts for credits, buy green, purple, and orange keys, and open keys for randomized parts. Weapon images are delivered from Cloudinary in Discord embeds.
 
-## คำสั่งหลัก
+## Commands
 
-- `/profile [ผู้เล่น]` ดูโปรไฟล์
-- `/inventory` ดูชิ้นส่วนในคลัง
-- `/shop` ดูร้านค้า
-- `/buy <สินค้า> [จำนวน]` ซื้อสินค้า
-- `/sell <ชิ้นส่วน> [จำนวน]` ขายชิ้นส่วน
-- `/open-key <green|purple|orange>` เปิดกุญแจ
+- `/profile [user]` — View a player profile and collection progress.
+- `/inventory` — View collected weapon parts.
+- `/shop` — View the key shop.
+- `/buy <color> [quantity]` — Buy green, purple, or orange keys.
+- `/open-key <green|purple|orange>` — Open one key and receive a random part.
+- `/sell <part_id> [quantity]` — Sell a part by its Supabase part UUID.
 
-คำสั่งตั้งค่าห้องสำหรับผู้ดูแลและระบบร้านค้าหมุนเวียนยังเป็นงานระยะถัดไปของ MVP นี้
+Admin channel configuration and a rotating shop are planned follow-up features for this MVP.
 
-## การติดตั้ง
+## Local installation
 
-1. สร้าง Discord Application และ Bot แล้วเปิด **Message Content Intent**
-2. สร้างไฟล์ `.env` จาก `.env.example`
-3. ใส่ Discord token, Supabase URL/key และ Cloudinary cloud name
-4. รัน migration ใน `db/001_initial_schema.sql`
-5. รัน `python scripts/seed_weapons.py` เพื่อเพิ่มปืนและชิ้นส่วน 6 ส่วนต่อปืน
-6. ติดตั้ง dependencies: `pip install -r requirements.txt`
-7. รันบอท: `python -m bot`
+1. Create a Discord Application and Bot, then enable **Message Content Intent**.
+2. Copy `.env.example` to `.env`.
+3. Set the Discord token, Supabase URL/key, and Cloudinary cloud name.
+4. Apply `db/001_initial_schema.sql` and `db/003_bot_mvp_policies.sql` to Supabase, or use the already provisioned project.
+5. Run `python scripts/seed_weapons.py` to seed 35 weapons and six parts per weapon.
+6. Install dependencies with `pip install -r requirements.txt`.
+7. Start the bot with `python -m bot`.
 
-## หมายเหตุเรื่องรูปภาพ
+## Deploy on Render
 
-รูปอาวุธชุดนี้นำเข้าจาก `https://lostinextraction.com/wiki` และเก็บไว้ใน Cloudinary ภายใต้โฟลเดอร์ `lost-in-extraction-discord-game-1/weapons` พร้อม metadata แหล่งที่มา โปรดตรวจสอบสิทธิ์การใช้งานก่อนเปิดบอทสาธารณะหรือใช้เชิงพาณิชย์
+This repository includes `render.yaml` for a Render Background Worker. Connect the GitHub repository to Render, create a Blueprint from the repository, and set the secret environment variables requested by the Blueprint. The worker runs `python -m bot` continuously and does not need an HTTP port.
 
-## โครงสร้าง
+## Artwork and attribution
 
-- `bot/` โค้ด Discord bot
-- `db/` SQL schema
-- `scripts/` สคริปต์ seed และงานดูแลข้อมูล
-- `data/` ข้อมูลต้นทางปืนจาก Wiki
-- `docs/` เอกสารออกแบบและ checklist ตรวจงาน
+The weapon artwork was imported from `https://lostinextraction.com/wiki` into the Cloudinary folder `lost-in-extraction-discord-game-1/weapons`, with source metadata and tags. Verify the website's artwork licensing and usage terms before operating a public or commercial community bot.
 
-## สถานะ
+## Repository structure
 
-นี่คือ MVP ที่เน้นระบบเกมหลักและความสามารถตรวจสอบได้ง่าย ยังควรเพิ่มระบบ cooldown/anti-abuse, transaction locking และ dashboard ก่อนใช้งานในเซิร์ฟเวอร์ขนาดใหญ่
+- `bot/` — Discord bot code and game logic.
+- `db/` — Supabase schema, policies, and seed SQL.
+- `scripts/` — Data seeding and maintenance scripts.
+- `data/` — Source weapon catalog extracted from the Wiki.
+- `docs/` — Project explanation and review checklist.
+
+## Contributors
+
+- Kiattisak Namthong — Project owner.
+- Manus — Development assistant and implementation contributor.
+
+## Status
+
+This is an MVP focused on the core game loop. Before operating at large scale, add stricter RLS/RPC permissions, anti-abuse controls, transaction locking, retries, monitoring, automated tests, and a web dashboard.

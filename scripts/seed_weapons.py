@@ -40,8 +40,8 @@ for r in rows:
 for i in range(0, len(parts), 100):
     db.table('weapon_parts').upsert(parts[i:i+100], on_conflict='weapon_id,part_type').execute()
 db.table('shop_items').upsert([
-    {'slug':'key-green','display_name':'กุญแจสีเขียว','item_type':'key','key_color':'green','price':500},
-    {'slug':'key-purple','display_name':'กุญแจสีม่วง','item_type':'key','key_color':'purple','price':1500},
-    {'slug':'key-orange','display_name':'กุญแจสีส้ม','item_type':'key','key_color':'orange','price':4000},
+    {'slug':'key-green','display_name':'Green Key','item_type':'key','key_color':'green','price':500},
+    {'slug':'key-purple','display_name':'Purple Key','item_type':'key','key_color':'purple','price':1500},
+    {'slug':'key-orange','display_name':'Orange Key','item_type':'key','key_color':'orange','price':4000},
 ], on_conflict='slug').execute()
 print(f'Seeded {len(weapons)} weapons and {len(parts)} parts.')

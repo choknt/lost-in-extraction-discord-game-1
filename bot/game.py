@@ -6,7 +6,7 @@ PART_TYPES = ('barrel', 'frame', 'bolt', 'magazine', 'stock', 'sight')
 RARITY_NAMES = {1: 'Common', 2: 'Uncommon', 3: 'Rare', 4: 'Epic', 5: 'Legendary'}
 RARITY_COLORS = {1: 0x9CA3AF, 2: 0x22C55E, 3: 0x3B82F6, 4: 0xA855F7, 5: 0xF97316}
 KEY_PRICES = {'green': 500, 'purple': 1500, 'orange': 4000}
-KEY_LABELS = {'green': 'กุญแจสีเขียว', 'purple': 'กุญแจสีม่วง', 'orange': 'กุญแจสีส้ม'}
+KEY_LABELS = {'green': 'Green Key', 'purple': 'Purple Key', 'orange': 'Orange Key'}
 
 class GameService:
     def __init__(self, db: Client, cloudinary_url, drop_every: int = 20):
@@ -61,7 +61,7 @@ class GameService:
 
     def sell(self, profile: dict, part_id: str, quantity: int):
         row = self.db.table('player_parts').select('quantity,weapon_parts(name,sell_price)').eq('player_id', profile['id']).eq('part_id', part_id).single().execute().data
-        if not row or row['quantity'] < quantity: raise ValueError('ชิ้นส่วนไม่พอ')
+        if not row or row['quantity'] < quantity: raise ValueError('Not enough parts')
         value = int(row['weapon_parts']['sell_price']) * quantity
         self.db.table('player_parts').update({'quantity': row['quantity'] - quantity}).eq('player_id', profile['id']).eq('part_id', part_id).execute()
         self.db.table('player_profiles').update({'credits': profile['credits'] + value}).eq('id', profile['id']).execute()
@@ -69,18 +69,18 @@ class GameService:
         return value, row['weapon_parts']['name']
 
     def buy_key(self, profile: dict, color: str, quantity: int):
-        if color not in KEY_PRICES: raise ValueError('สีของกุญแจไม่ถูกต้อง')
+        if color not in KEY_PRICES: raise ValueError('Invalid key color')
         total = KEY_PRICES[color] * quantity
-        if profile['credits'] < total: raise ValueError('เครดิตไม่พอ')
+        if profile['credits'] < total: raise ValueError('Not enough credits')
         keys = self.keys(profile['id']); keys[color] += quantity
         self.db.table('player_keys').update({color: keys[color]}).eq('player_id', profile['id']).execute()
         self.db.table('player_profiles').update({'credits': profile['credits'] - total}).eq('id', profile['id']).execute()
         return total
 
     def open_key(self, profile: dict, color: str):
-        if color not in KEY_PRICES: raise ValueError('สีของกุญแจไม่ถูกต้อง')
+        if color not in KEY_PRICES: raise ValueError('Invalid key color')
         keys = self.keys(profile['id'])
-        if keys[color] < 1: raise ValueError(f'ไม่มี{KEY_LABELS[color]}')
+        if keys[color] < 1: raise ValueError(f'You do not have a {KEY_LABELS[color]}')
         keys[color] -= 1
         self.db.table('player_keys').update({color: keys[color]}).eq('player_id', profile['id']).execute()
         part = self.choose_part()

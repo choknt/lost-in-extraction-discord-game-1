@@ -40,50 +40,50 @@ async def on_message(message: discord.Message):
         part = game.choose_part()
         quantity = game.grant_part(profile, part)
         weapon = part['weapons']
-        embed = discord.Embed(title='คุณได้รับชิ้นส่วนปืน!', description=f'**{weapon["name"]} — {part["name"]}**\nสะสมชิ้นส่วนนี้แล้ว: {quantity} ชิ้น\nจากการพูดคุยครบ {settings.drop_every} ข้อความ', color=RARITY_COLORS.get(part['rarity'], 0x5865F2))
-        embed.add_field(name='ระดับ', value=RARITY_NAMES.get(part['rarity'], 'Unknown'))
+        embed = discord.Embed(title='Weapon Part Drop!', description=f'**{weapon["name"]} — {part["name"]}**\nYou now have: {quantity}\nReceived after {settings.drop_every} messages', color=RARITY_COLORS.get(part['rarity'], 0x5865F2))
+        embed.add_field(name='Rarity', value=RARITY_NAMES.get(part['rarity'], 'Unknown'))
         embed.set_thumbnail(url=weapon['image_url'])
         embed.set_footer(text='Lost In Extraction Discord Game 1')
         await message.channel.send(embed=embed)
 
-@tree.command(name='profile', description='ดูโปรไฟล์และความคืบหน้าการสะสม')
-@app_commands.describe(user='ผู้เล่นที่ต้องการดู')
+@tree.command(name='profile', description='View a profile and collection progress')
+@app_commands.describe(user='The player to view')
 async def profile(interaction: discord.Interaction, user: discord.Member | None = None):
-    if not interaction.guild: return await interaction.response.send_message('ใช้คำสั่งนี้ในเซิร์ฟเวอร์เท่านั้น', ephemeral=True)
+    if not interaction.guild: return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
     p = await profile_for(interaction, user); stats = game.profile_stats(p)
-    e = discord.Embed(title=f'โปรไฟล์ {p["display_name"]}', color=0x5865F2)
+    e = discord.Embed(title=f'Profile {p["display_name"]}', color=0x5865F2)
     if p.get('avatar_url'):
         e.set_thumbnail(url=p['avatar_url'])
-    e.add_field(name='เครดิต', value=f'{p["credits"]:,}', inline=True)
-    e.add_field(name='เลเวล/XP', value=f'{1 + p["experience"] // 100} / {p["experience"]:,}', inline=True)
-    e.add_field(name='ข้อความ', value=f'{p["message_count"]:,} ({p["message_count"] % settings.drop_every}/{settings.drop_every})', inline=True)
-    e.add_field(name='ชิ้นส่วน', value=f'{stats["unique_parts"]} แบบ / มีทั้งหมด {stats["total_parts"]} ชิ้น', inline=True)
-    e.add_field(name='ปืนที่มีความคืบหน้า', value=f'{stats["weapons_with_parts"]}/{stats["total_weapons"]}', inline=True)
-    e.add_field(name='กุญแจ', value=f'เขียว {stats["keys"]["green"]} · ม่วง {stats["keys"]["purple"]} · ส้ม {stats["keys"]["orange"]}', inline=False)
+    e.add_field(name='Credits', value=f'{p["credits"]:,}', inline=True)
+    e.add_field(name='Level / XP', value=f'{1 + p["experience"] // 100} / {p["experience"]:,}', inline=True)
+    e.add_field(name='Messages', value=f'{p["message_count"]:,} ({p["message_count"] % settings.drop_every}/{settings.drop_every})', inline=True)
+    e.add_field(name='Parts', value=f'{stats["unique_parts"]} unique / {stats["total_parts"]} total', inline=True)
+    e.add_field(name='Weapons with progress', value=f'{stats["weapons_with_parts"]}/{stats["total_weapons"]}', inline=True)
+    e.add_field(name='Keys', value=f'Green {stats["keys"]["green"]} · Purple {stats["keys"]["purple"]} · Orange {stats["keys"]["orange"]}', inline=False)
     await interaction.response.send_message(embed=e)
 
-@tree.command(name='inventory', description='ดูชิ้นส่วนปืนในคลัง')
+@tree.command(name='inventory', description='View collected weapon parts')
 async def inventory(interaction: discord.Interaction):
     p = await profile_for(interaction); rows = game.inventory(p['id'])
-    if not rows: return await interaction.response.send_message('คลังยังว่าง ลองคุยให้ครบ 20 ข้อความดูครับ')
+    if not rows: return await interaction.response.send_message('Your inventory is empty. Send 20 messages to receive your first drop.')
     lines = [f'• {r["weapon_parts"]["weapons"]["name"]} — {r["weapon_parts"]["name"]} ×{r["quantity"]} ({RARITY_NAMES.get(r["weapon_parts"]["rarity"], "-")})' for r in rows[:25]]
-    await interaction.response.send_message(embed=discord.Embed(title='คลังชิ้นส่วน', description='\n'.join(lines), color=0x22C55E))
+    await interaction.response.send_message(embed=discord.Embed(title='Part Inventory', description='\n'.join(lines), color=0x22C55E))
 
-@tree.command(name='shop', description='ดูร้านค้าและราคากุญแจ')
+@tree.command(name='shop', description='View the key shop and prices')
 async def shop(interaction: discord.Interaction):
-    lines = [f'**{KEY_LABELS[c]}** — {KEY_PRICES[c]:,} เครดิต' for c in KEY_PRICES]
-    await interaction.response.send_message(embed=discord.Embed(title='ร้านค้า', description='\n'.join(lines) + '\n\nใช้ `/buy สี จำนวน` เพื่อซื้อกุญแจ', color=0xF59E0B))
+    lines = [f'**{KEY_LABELS[c]}** — {KEY_PRICES[c]:,} Credits' for c in KEY_PRICES]
+    await interaction.response.send_message(embed=discord.Embed(title='Shop', description='\n'.join(lines) + '\n\nUse `/buy color quantity` to purchase keys.', color=0xF59E0B))
 
-@tree.command(name='buy', description='ซื้อกุญแจจากร้านค้า')
-@app_commands.describe(color='green, purple หรือ orange', quantity='จำนวน')
+@tree.command(name='buy', description='Buy keys from the shop')
+@app_commands.describe(color='green, purple, or orange', quantity='quantity')
 async def buy(interaction: discord.Interaction, color: str, quantity: app_commands.Range[int, 1, 10] = 1):
     p = await profile_for(interaction)
     try: total = game.buy_key(p, color.lower(), quantity)
     except ValueError as ex: return await interaction.response.send_message(str(ex), ephemeral=True)
-    await interaction.response.send_message(f'ซื้อ {KEY_LABELS[color.lower()]} จำนวน {quantity} ดอก สำเร็จ ใช้ {total:,} เครดิต')
+    await interaction.response.send_message(f'Bought {KEY_LABELS[color.lower()]} ×{quantity} successfully. Spent {total:,} Credits')
 
-@tree.command(name='open-key', description='ใช้กุญแจเปิดกล่องสุ่มชิ้นส่วน')
-@app_commands.describe(color='green, purple หรือ orange')
+@tree.command(name='open-key', description='Use a key to open a random part box')
+@app_commands.describe(color='green, purple, or orange')
 async def open_key(interaction: discord.Interaction, color: str):
     p = await profile_for(interaction)
     try:
@@ -91,17 +91,17 @@ async def open_key(interaction: discord.Interaction, color: str):
     except ValueError as ex:
         return await interaction.response.send_message(str(ex), ephemeral=True)
     weapon = part['weapons']
-    e = discord.Embed(title='เปิดกล่องสำเร็จ!', description=f'**{weapon["name"]} — {part["name"]}**\nมีชิ้นส่วนนี้แล้ว {quantity} ชิ้น', color=RARITY_COLORS.get(part['rarity'], 0x5865F2))
-    e.add_field(name='ระดับ', value=RARITY_NAMES.get(part['rarity'], 'Unknown'))
+    e = discord.Embed(title='Key Opened!', description=f'**{weapon["name"]} — {part["name"]}**\nYou now have {quantity} of this part', color=RARITY_COLORS.get(part['rarity'], 0x5865F2))
+    e.add_field(name='Rarity', value=RARITY_NAMES.get(part['rarity'], 'Unknown'))
     e.set_thumbnail(url=weapon['image_url'])
     await interaction.response.send_message(embed=e)
 
-@tree.command(name='sell', description='ขายชิ้นส่วนตาม ID จากฐานข้อมูล')
-@app_commands.describe(part_id='UUID ของชิ้นส่วน', quantity='จำนวน')
+@tree.command(name='sell', description='Sell a part by database ID')
+@app_commands.describe(part_id='The part UUID', quantity='quantity')
 async def sell(interaction: discord.Interaction, part_id: str, quantity: app_commands.Range[int, 1, 100] = 1):
     p = await profile_for(interaction)
     try: value, name = game.sell(p, part_id, quantity)
     except ValueError as ex: return await interaction.response.send_message(str(ex), ephemeral=True)
-    await interaction.response.send_message(f'ขาย {name} ×{quantity} ได้รับ {value:,} เครดิต')
+    await interaction.response.send_message(f'Sold {name} ×{quantity} and received {value:,} Credits')
 
 bot.run(settings.discord_token)
