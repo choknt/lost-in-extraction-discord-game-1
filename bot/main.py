@@ -234,6 +234,7 @@ async def admin_view_player(interaction: discord.Interaction, user: discord.Memb
 async def profile(interaction: discord.Interaction, user: discord.Member | None = None):
     if not interaction.guild:
         return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
+    await interaction.response.defer()
     p = await profile_for(interaction, user)
     stats = game.profile_stats(p)
     content = (
@@ -245,15 +246,16 @@ async def profile(interaction: discord.Interaction, user: discord.Member | None 
         f'**Weapons with progress:** {stats["weapons_with_parts"]}/{stats["total_weapons"]}\n'
         f'**Keys:** Green {stats["keys"]["green"]} · Purple {stats["keys"]["purple"]} · Orange {stats["keys"]["orange"]}'
     )
-    await interaction.response.send_message(view=v2_view(content))
+    await interaction.followup.send(view=v2_view(content))
 
 
 @tree.command(name='inventory', description='View collected weapon parts')
 async def inventory(interaction: discord.Interaction):
+    await interaction.response.defer()
     p = await profile_for(interaction)
     rows = game.inventory(p['id'])
     if not rows:
-        return await interaction.response.send_message(
+        return await interaction.followup.send(
             f'Your inventory is empty. Send {settings.drop_every_messages} messages to receive your first drop.',
             ephemeral=True,
         )
@@ -264,7 +266,7 @@ async def inventory(interaction: discord.Interaction):
         f'({RARITY_NAMES.get(r["weapon_parts"]["rarity"], "-")})'
         for r in rows[:25]
     ]
-    await interaction.response.send_message(view=v2_view('# Part Inventory\n\n' + '\n'.join(lines), color=0x22C55E))
+    await interaction.followup.send(view=v2_view('# Part Inventory\n\n' + '\n'.join(lines), color=0x22C55E))
 
 
 @tree.command(name='shop', description='View the key shop and prices')
@@ -277,13 +279,14 @@ async def shop(interaction: discord.Interaction):
 @tree.command(name='buy', description='Buy keys from the shop')
 @app_commands.describe(color='green, purple, or orange', quantity='quantity')
 async def buy(interaction: discord.Interaction, color: str, quantity: app_commands.Range[int, 1, 10] = 1):
+    await interaction.response.defer()
     p = await profile_for(interaction)
     try:
         total = game.buy_key(p, color.lower(), quantity)
     except ValueError as ex:
-        return await interaction.response.send_message(str(ex), ephemeral=True)
+        return await interaction.followup.send(str(ex), ephemeral=True)
     content = f'# Purchase Complete\n\nBought **{KEY_LABELS[color.lower()]} ×{quantity}**.\nSpent **{total:,} Credits**.'
-    await interaction.response.send_message(view=v2_view(content, color=0x22C55E))
+    await interaction.followup.send(view=v2_view(content, color=0x22C55E))
 
 
 @tree.command(name='open-key', description='Use a key to open a random part box')
@@ -336,12 +339,13 @@ async def part_autocomplete(interaction: discord.Interaction, current: str) -> l
 @app_commands.describe(part_id='Choose a collected part', quantity='quantity')
 @app_commands.autocomplete(part_id=part_autocomplete)
 async def sell(interaction: discord.Interaction, part_id: str, quantity: app_commands.Range[int, 1, 100] = 1):
+    await interaction.response.defer()
     p = await profile_for(interaction)
     try:
         value, name = game.sell(p, part_id, quantity)
     except ValueError as ex:
-        return await interaction.response.send_message(str(ex), ephemeral=True)
-    await interaction.response.send_message(view=v2_view(
+        return await interaction.followup.send(str(ex), ephemeral=True)
+    await interaction.followup.send(view=v2_view(
         f'# Sale Complete\n\nSold **{name} ×{quantity}**.\nReceived **{value:,} Credits**.',
         color=0x22C55E,
     ))
