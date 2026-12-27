@@ -132,16 +132,26 @@ async def sell(interaction: discord.Interaction, part_id: str, quantity: app_com
     await interaction.response.send_message(f'Sold {name} ×{quantity} and received {value:,} Credits')
 
 class HealthHandler(BaseHTTPRequestHandler):
+    def _send_health_headers(self, body: bytes):
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+
     def do_GET(self):
         if self.path not in ('/', '/health'):
             self.send_error(404)
             return
         body = json.dumps({'status': 'ok', 'service': 'lost-in-extraction-discord-game-1'}).encode()
-        self.send_response(200)
-        self.send_header('Content-Type', 'application/json')
-        self.send_header('Content-Length', str(len(body)))
-        self.end_headers()
+        self._send_health_headers(body)
         self.wfile.write(body)
+
+    def do_HEAD(self):
+        if self.path not in ('/', '/health'):
+            self.send_error(404)
+            return
+        body = json.dumps({'status': 'ok', 'service': 'lost-in-extraction-discord-game-1'}).encode()
+        self._send_health_headers(body)
 
     def log_message(self, format, *args):
         logging.info('Health request: %s', format % args)
