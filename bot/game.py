@@ -24,10 +24,11 @@ class GameService:
         self.db.table('player_keys').upsert({'player_id': profile['id']}, on_conflict='player_id').execute()
         return profile
 
-    def count_message(self, profile_id: str):
+    def count_message(self, profile_id: str, drop_every: int | None = None):
+        threshold = drop_every or self.drop_every
         result = self.db.rpc('increment_message_count', {
             'p_profile_id': profile_id,
-            'p_drop_every': self.drop_every,
+            'p_drop_every': threshold,
         }).execute().data
         item = result[0] if result else {'new_count': 0, 'reached_drop': False}
         return int(item['new_count']), bool(item['reached_drop'])
@@ -51,6 +52,19 @@ class GameService:
             'drop_channel_id': channel_id,
             'messages_per_drop': self.drop_every,
             'enabled': True,
+        }, on_conflict='guild_id').execute().data)
+
+    def set_drop_rate(self, guild_id: str, messages_per_drop: int):
+        return (self.db.table('guild_settings').upsert({
+            'guild_id': guild_id,
+            'messages_per_drop': messages_per_drop,
+            'enabled': True,
+        }, on_conflict='guild_id').execute().data)
+
+    def set_enabled(self, guild_id: str, enabled: bool):
+        return (self.db.table('guild_settings').upsert({
+            'guild_id': guild_id,
+            'enabled': enabled,
         }, on_conflict='guild_id').execute().data)
 
     def admin_add_credits(self, profile: dict, amount: int):
@@ -210,42 +224,81 @@ class GameService:
         all_weapons = self.db.table('weapons').select('slug').execute().data
         return {'unique_parts': unique, 'total_parts': total, 'weapons_with_parts': len(weapon_ids), 'total_weapons': len(all_weapons), 'keys': self.keys(profile['id'])}
 
+    def collection(self, profile_id: str):
+        weapons = self.db.table('weapons').select('id,name,slug,rarity').order('name').execute().data
+        parts = self.db.table('weapon_parts').select('id,weapon_id').execute().data
+        owned_rows = self.db.table('player_parts').select('part_id,quantity').eq('player_id', profile_id).gt('quantity', 0).execute().data
+        owned_ids = {row['part_id'] for row in owned_rows}
+        totals = defaultdict(int)
+        owned = defaultdict(int)
+        for part in parts:
+            totals[part['weapon_id']] += 1
+            if part['id'] in owned_ids:
+                owned[part['weapon_id']] += 1
+        return [{
+            'id': weapon['id'], 'name': weapon['name'], 'rarity': weapon['rarity'],
+            'owned': owned[weapon['id']], 'total': totals[weapon['id']],
+            'completed': totals[weapon['id']] > 0 and owned[weapon['id']] >= totals[weapon['id']],
+        } for weapon in weapons]
+
+    def leaderboard(self, guild_id: str, kind: str, limit: int = 10, offset: int = 0):
+        fields = {
+            'messages': 'message_count', 'drops': 'total_drops',
+            'collection': 'experience', 'credits': 'credits',
+        }
+        field = fields.get(kind, 'total_drops')
+        rows = (self.db.table('player_profiles')
+                .select('id,display_name,discord_user_id,credits,message_count,total_drops,experience')
+                .eq('guild_id', guild_id)
+                .order(field, desc=True)
+                .range(offset, offset + limit - 1)
+                .execute().data)
+        if kind == 'collection':
+            for row in rows:
+                stats = self.profile_stats({'id': row['id']})
+                row['_score'] = stats['unique_parts']
+            rows.sort(key=lambda row: row['_score'], reverse=True)
+        else:
+            rows = [{**row, '_score': row[field]} for row in rows]
+        return rows
+
+    def daily_reward(self, profile_id: str):
+        result = self.db.rpc('claim_daily_reward', {'p_profile_id': profile_id}).execute().data
+        return result[0] if result else None
+
+    def level_reward(self, profile_id: str):
+        result = self.db.rpc('claim_level_reward', {'p_profile_id': profile_id}).execute().data
+        return result[0] if result else None
+
     def sell(self, profile: dict, part_id: str, quantity: int):
         try:
             UUID(part_id)
         except (ValueError, TypeError):
             raise ValueError('Please choose a part from the list')
 
-        result = (self.db.table('player_parts')
-                  .select('quantity,weapon_parts(name,sell_price)')
-                  .eq('player_id', profile['id'])
-                  .eq('part_id', part_id)
-                  .maybe_single()
-                  .execute())
-        row = result.data if result else None
-        if not row or row['quantity'] < quantity: raise ValueError('Not enough parts')
-        value = int(row['weapon_parts']['sell_price']) * quantity
-        self.db.table('player_parts').update({'quantity': row['quantity'] - quantity}).eq('player_id', profile['id']).eq('part_id', part_id).execute()
-        self.db.table('player_profiles').update({'credits': profile['credits'] + value}).eq('id', profile['id']).execute()
-        self.db.table('game_transactions').insert({'guild_id': profile['guild_id'], 'discord_user_id': profile['discord_user_id'], 'transaction_type': 'sell', 'item_slug': part_id, 'quantity': quantity, 'credits_delta': value}).execute()
-        return value, row['weapon_parts']['name']
+        result = self.db.rpc('sell_part_transaction', {
+            'p_profile_id': profile['id'], 'p_part_id': part_id, 'p_quantity': quantity,
+        }).execute().data
+        if not result:
+            raise ValueError('Unable to sell this part')
+        row = result[0]
+        return int(row['credits_received']), row['part_name']
 
     def buy_key(self, profile: dict, color: str, quantity: int):
         if color not in KEY_PRICES: raise ValueError('Invalid key color')
-        total = KEY_PRICES[color] * quantity
-        if profile['credits'] < total: raise ValueError('Not enough credits')
-        keys = self.keys(profile['id']); keys[color] += quantity
-        self.db.table('player_keys').update({color: keys[color]}).eq('player_id', profile['id']).execute()
-        self.db.table('player_profiles').update({'credits': profile['credits'] - total}).eq('id', profile['id']).execute()
-        return total
+        result = self.db.rpc('buy_key_transaction', {
+            'p_profile_id': profile['id'], 'p_color': color, 'p_quantity': quantity,
+        }).execute().data
+        if not result:
+            raise ValueError('Unable to complete purchase')
+        return int(result[0]['total_cost'])
 
     def open_key(self, profile: dict, color: str):
         if color not in KEY_PRICES: raise ValueError('Invalid key color')
-        keys = self.keys(profile['id'])
-        if keys[color] < 1: raise ValueError(f'You do not have a {KEY_LABELS[color]}')
-        keys[color] -= 1
-        self.db.table('player_keys').update({color: keys[color]}).eq('player_id', profile['id']).execute()
         part = self.choose_part()
-        quantity = self.grant_part(profile, part)
-        self.db.table('player_profiles').update({'total_boxes_opened': profile.get('total_boxes_opened', 0) + 1}).eq('id', profile['id']).execute()
-        return part, quantity
+        result = self.db.rpc('open_key_transaction', {
+            'p_profile_id': profile['id'], 'p_color': color, 'p_part_id': part['id'],
+        }).execute().data
+        if not result:
+            raise ValueError(f'You do not have a {KEY_LABELS[color]}')
+        return part, int(result[0]['new_part_quantity'])

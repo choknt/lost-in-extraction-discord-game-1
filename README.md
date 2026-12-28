@@ -9,12 +9,20 @@ The bot counts every message sent by a human member, including short messages an
 ## Commands
 
 - `/profile [user]` — View a player profile and collection progress.
-- `/inventory` — View collected weapon parts.
+- `/inventory [page]` — View collected weapon parts with per-weapon progress.
+- `/collection [page]` — View every weapon and completion status.
+- `/leaderboard [kind] [page]` — Rank players by drops, messages, credits, or collection XP.
+- `/help` — View the player guide and available commands.
+- `/daily` — Claim a daily Credits, key, and XP reward.
+- `/claim-level-reward` — Claim an available level-up Credits reward.
 - `/shop` — View the key shop.
 - `/buy <color> [quantity]` — Buy green, purple, or orange keys.
 - `/open-key <green|purple|orange>` — Open one key and receive a random part.
 - `/sell <part> [quantity]` — Select a collected part with autocomplete and sell it for credits.
 - `/set-drop-channel <channel>` — Configure the single announcement channel for weapon drops. Restricted to the configured game administrator.
+- `/set-drop-rate <messages>` — Configure the message threshold for this server. Game administrator only.
+- `/set-drops-enabled <enabled>` — Enable or disable counting and drops for this server. Game administrator only.
+- `/game-settings` — View the current drop configuration privately.
 - `/admin-add-credits <user> <amount>` — Add credits to a player. Game administrator only.
 - `/admin-give-key <user> <color> <quantity>` — Give green, purple, or orange keys. Game administrator only.
 - `/admin-give-part <user> <part> <quantity>` — Give a weapon part using autocomplete. Game administrator only.
@@ -28,14 +36,14 @@ The current game administrator is Discord user ID `770227564442026024`. After de
 1. Create a Discord Application and Bot, then enable **Message Content Intent**.
 2. Copy `.env.example` to `.env`.
 3. Set the Discord token, Supabase URL, Supabase **service-role key**, Cloudinary cloud name, `DROP_EVERY_MESSAGES`, and `DISCORD_ADMIN_USER_ID`. The service-role key must stay server-side and must never be committed or exposed to users.
-4. Apply `db/001_initial_schema.sql`, `db/002_seed_weapons.sql`, and `db/004_configurable_drop_and_production_security.sql` to Supabase, or use the already provisioned project. Do not apply the old permissive `db/003_bot_mvp_policies.sql` in production.
+4. Apply `db/001_initial_schema.sql`, `db/002_seed_weapons.sql`, `db/004_configurable_drop_and_production_security.sql`, and `db/005_rewards_settings_transactions.sql` to Supabase, or use the already provisioned project. Do not apply the old permissive `db/003_bot_mvp_policies.sql` in production.
 5. Run `python scripts/seed_weapons.py` to seed 35 weapons and six parts per weapon.
 6. Install dependencies with `pip install -r requirements.txt`.
 7. Start the bot with `python -m bot`.
 
 ## Deploy on Render
 
-This repository includes `render.yaml` for a Render Background Worker. Connect the GitHub repository to Render, create a Blueprint from the repository, and set the secret environment variables requested by the Blueprint. The worker runs `python -m bot` continuously and does not need an HTTP port.
+This repository runs as a Render Web Service with `python main.py`. The service exposes `/health` for an external cron monitor while the Discord Gateway connection remains active.
 
 ## Artwork and attribution
 
@@ -56,4 +64,4 @@ The weapon artwork was imported from `https://lostinextraction.com/wiki` into th
 
 ## Status
 
-This is an MVP focused on the core game loop. Before operating at large scale, add stricter RLS/RPC permissions, anti-abuse controls, transaction locking, retries, monitoring, automated tests, and a web dashboard.
+The project includes transactional purchase, sell, and key-opening RPCs, daily rewards, level rewards, collection pages, leaderboards, per-server drop settings, and Components V2 game messages. Continue to monitor logs and add automated integration tests before large-scale operation.
