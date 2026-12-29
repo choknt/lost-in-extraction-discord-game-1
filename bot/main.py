@@ -55,13 +55,16 @@ class ShopView(discord.ui.LayoutView):
         content = '# Shop\n\n**Select a key to purchase:**\n\n'
         content += '\n'.join(f'**{KEY_LABELS[color]}** — {KEY_PRICES[color]:,} Credits each' for color in KEY_PRICES)
         content += f'\n\n**Your Credits:** {int(profile["credits"]):,}'
-        self.add_item(discord.ui.Container(discord.ui.TextDisplay(content), accent_color=0xF59E0B))
         select = discord.ui.Select(placeholder='Make a selection', options=[
             discord.SelectOption(label=KEY_LABELS[color], value=color, description=f'{KEY_PRICES[color]:,} Credits each')
             for color in KEY_PRICES
         ])
         select.callback = self.select_key
-        self.add_item(discord.ui.ActionRow(select))
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay(content),
+            discord.ui.ActionRow(select),
+            accent_color=0xF59E0B,
+        ))
 
     async def select_key(self, interaction: discord.Interaction):
         await interaction.response.edit_message(view=PurchaseView(self.profile, interaction.data['values'][0]))
@@ -77,17 +80,20 @@ class PurchaseView(discord.ui.LayoutView):
             f'**Your Credits:** {int(profile["credits"]):,}\n\n'
             'Choose how many keys to buy:'
         )
-        self.add_item(discord.ui.Container(discord.ui.TextDisplay(text), accent_color=0x22C55E))
         buttons = []
         for quantity in (1, 10, 100, 1000):
             button = discord.ui.Button(label=f'+{quantity:,} ({KEY_PRICES[color] * quantity:,})', style=discord.ButtonStyle.primary)
             button.custom_id = f'purchase:{quantity}'
             button.callback = self.purchase
             buttons.append(button)
-        self.add_item(button_row(*buttons))
         back = discord.ui.Button(label='Back to Shop', style=discord.ButtonStyle.secondary)
         back.callback = self.back
-        self.add_item(button_row(back))
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay(text),
+            button_row(*buttons),
+            button_row(back),
+            accent_color=0x22C55E,
+        ))
 
     async def purchase(self, interaction: discord.Interaction):
         quantity = int(interaction.data['custom_id'].split(':')[1])
@@ -114,13 +120,16 @@ class OpenKeyView(discord.ui.LayoutView):
         content = '# Open Keys\n\n**Select a key type:**\n\n' + '\n'.join(
             f'**{KEY_LABELS[color]}** — {keys[color]:,} available' for color in KEY_RARITIES
         )
-        self.add_item(discord.ui.Container(discord.ui.TextDisplay(content), accent_color=0xA855F7))
         select = discord.ui.Select(placeholder='Make a selection', options=[
             discord.SelectOption(label=f'{KEY_LABELS[color]} ({keys[color]:,})', value=color, description=f'Open {RARITY_NAMES[KEY_RARITIES[color]]} parts')
             for color in KEY_RARITIES
         ])
         select.callback = self.select_key
-        self.add_item(discord.ui.ActionRow(select))
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay(content),
+            discord.ui.ActionRow(select),
+            accent_color=0xA855F7,
+        ))
 
     async def select_key(self, interaction: discord.Interaction):
         await interaction.response.edit_message(view=OpenQuantityView(self.profile, interaction.data['values'][0]))
@@ -134,17 +143,20 @@ class OpenQuantityView(discord.ui.LayoutView):
         available = game.keys(profile['id'])[color]
         content = (f'# Open {KEY_LABELS[color]}\n\n**Available:** {available:,}\n'
                    f'**Rarity:** {RARITY_NAMES[KEY_RARITIES[color]]}\n\nChoose how many boxes to open:')
-        self.add_item(discord.ui.Container(discord.ui.TextDisplay(content), accent_color=RARITY_COLORS[KEY_RARITIES[color]]))
         buttons = []
         for quantity in (1, 5, 10, 100, 1000):
             button = discord.ui.Button(label=f'{quantity:,} box' if quantity == 1 else f'{quantity:,} boxes', style=discord.ButtonStyle.primary, disabled=quantity > available)
             button.custom_id = f'open:{quantity}'
             button.callback = self.open_boxes
             buttons.append(button)
-        self.add_item(button_row(*buttons))
         back = discord.ui.Button(label='Back to Keys', style=discord.ButtonStyle.secondary)
         back.callback = self.back
-        self.add_item(button_row(back))
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay(content),
+            button_row(*buttons),
+            button_row(back),
+            accent_color=RARITY_COLORS[KEY_RARITIES[color]],
+        ))
 
     async def open_boxes(self, interaction: discord.Interaction):
         quantity = int(interaction.data['custom_id'].split(':')[1])
@@ -181,12 +193,16 @@ class CollectionView(discord.ui.LayoutView):
             status = 'COMPLETED' if row['completed'] else 'In progress'
             lines.append(f'• **{row["name"]}** — {row["owned"]}/{row["total"]} parts · {status}')
         total_pages = max(1, (len(self.rows) + page_size - 1) // page_size)
-        self.add_item(discord.ui.Container(discord.ui.TextDisplay(f'# Weapon Collection · {page + 1}/{total_pages}\n\n' + '\n'.join(lines)), accent_color=0xA855F7))
+        collection_text = discord.ui.TextDisplay(f'# Weapon Collection · {page + 1}/{total_pages}\n\n' + '\n'.join(lines))
         previous = discord.ui.Button(label='Previous', style=discord.ButtonStyle.secondary, disabled=page <= 0)
         next_button = discord.ui.Button(label='Next', style=discord.ButtonStyle.primary, disabled=page >= total_pages - 1)
         previous.callback = self.previous
         next_button.callback = self.next
-        self.add_item(button_row(previous, next_button))
+        self.add_item(discord.ui.Container(
+            collection_text,
+            button_row(previous, next_button),
+            accent_color=0xA855F7,
+        ))
 
     async def previous(self, interaction: discord.Interaction):
         await interaction.response.edit_message(view=CollectionView(self.rows, self.page - 1))
@@ -216,12 +232,16 @@ class InventoryView(discord.ui.LayoutView):
             progress_value = progress.get(part.get('weapon_id'), (0, 0))
             lines.append(f'• {part["weapons"]["name"]} — {part["name"]} ×{row["quantity"]} ({progress_value[0]}/{progress_value[1]} parts)')
         total_pages = max(1, (len(self.rows) + page_size - 1) // page_size)
-        self.add_item(discord.ui.Container(discord.ui.TextDisplay(f'# Part Inventory · {page + 1}/{total_pages}\n\n' + '\n'.join(lines)), accent_color=0x22C55E))
+        inventory_text = discord.ui.TextDisplay(f'# Part Inventory · {page + 1}/{total_pages}\n\n' + '\n'.join(lines))
         previous = discord.ui.Button(label='Previous', style=discord.ButtonStyle.secondary, disabled=page <= 0)
         next_button = discord.ui.Button(label='Next', style=discord.ButtonStyle.primary, disabled=page >= total_pages - 1)
         previous.callback = self.previous
         next_button.callback = self.next
-        self.add_item(button_row(previous, next_button))
+        self.add_item(discord.ui.Container(
+            inventory_text,
+            button_row(previous, next_button),
+            accent_color=0x22C55E,
+        ))
 
     async def previous(self, interaction: discord.Interaction):
         await interaction.response.edit_message(view=InventoryView(self.rows, self.progress, self.page - 1))
@@ -237,11 +257,14 @@ class SellView(discord.ui.LayoutView):
         self.rows = rows
         content = '# Sell Duplicate Parts\n\nOnly duplicate copies are sellable. Your original collection copy is kept.\n\n'
         content += '\n\n'.join(f'**{row["weapon_parts"]["weapons"]["name"]} — {row["weapon_parts"]["name"]}** · Sellable: {row["quantity"] - 1}' for row in rows)
-        self.add_item(discord.ui.Container(discord.ui.TextDisplay(content), accent_color=0xEF4444))
         options = [discord.SelectOption(label=f'{row["weapon_parts"]["weapons"]["name"]} — {row["weapon_parts"]["name"]}', value=row['part_id'], description=f'{row["quantity"] - 1} duplicate copies') for row in rows[:25]]
         select = discord.ui.Select(placeholder='Make a selection', options=options)
         select.callback = self.select_part
-        self.add_item(discord.ui.ActionRow(select))
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay(content),
+            discord.ui.ActionRow(select),
+            accent_color=0xEF4444,
+        ))
 
     async def select_part(self, interaction: discord.Interaction):
         part_id = interaction.data['values'][0]
@@ -256,16 +279,19 @@ class SellQuantityView(discord.ui.LayoutView):
         self.row = row
         part = row['weapon_parts']
         maximum = row['quantity'] - 1
-        self.add_item(discord.ui.Container(discord.ui.TextDisplay(
-            f'# Sell {part["weapons"]["name"]} — {part["name"]}\n\nSellable copies: **{maximum}**\nPrice per copy: **{part["sell_price"]:,} Credits**'
-        ), accent_color=0xEF4444))
         buttons = []
         for quantity in (1, 5, 10, 100, 1000):
             button = discord.ui.Button(label=f'Sell {quantity:,}', style=discord.ButtonStyle.danger, disabled=quantity > maximum)
             button.custom_id = f'sell:{quantity}'
             button.callback = self.sell_part
             buttons.append(button)
-        self.add_item(button_row(*buttons))
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay(
+                f'# Sell {part["weapons"]["name"]} — {part["name"]}\n\nSellable copies: **{maximum}**\nPrice per copy: **{part["sell_price"]:,} Credits**'
+            ),
+            button_row(*buttons),
+            accent_color=0xEF4444,
+        ))
 
     async def sell_part(self, interaction: discord.Interaction):
         quantity = int(interaction.data['custom_id'].split(':')[1])
@@ -293,16 +319,17 @@ class ProfileView(discord.ui.LayoutView):
                        f'**Messages:** {profile["message_count"]:,}\n**Parts:** {stats["unique_parts"]} unique / {stats["total_parts"]} total\n'
                        f'**Assembled weapons:** {len(assembled)}\n**Keys:** Common {keys["green"]} · Epic {keys["purple"]} · Legendary {keys["orange"]}\n\n'
                        'Use the Next button to view assembled weapons.')
-            self.add_item(discord.ui.Container(discord.ui.TextDisplay(f'{content}\n\nPage 1/{total_pages}'), accent_color=0x5865F2))
+            container = discord.ui.Container(discord.ui.TextDisplay(f'{content}\n\nPage 1/{total_pages}'), accent_color=0x5865F2)
         else:
             weapon = assembled[page - 1]['weapons']
             content = f'# Assembled Weapon · {page}/{len(assembled)}\n\n**{weapon["name"]}**\n**Status:** Fully assembled\n**Rarity:** {RARITY_NAMES.get(weapon["rarity"], "Unknown")}'
-            self.add_item(discord.ui.Container(discord.ui.TextDisplay(content), discord.ui.Separator(), discord.ui.Section(discord.ui.TextDisplay('Weapon artwork'), accessory=discord.ui.Thumbnail(weapon['image_url'])), accent_color=RARITY_COLORS.get(weapon['rarity'], 0x5865F2)))
+            container = discord.ui.Container(discord.ui.TextDisplay(content), discord.ui.Separator(), discord.ui.Section(discord.ui.TextDisplay('Weapon artwork'), accessory=discord.ui.Thumbnail(weapon['image_url'])), accent_color=RARITY_COLORS.get(weapon['rarity'], 0x5865F2))
         previous = discord.ui.Button(label='Previous', style=discord.ButtonStyle.secondary, disabled=page <= 0)
         next_button = discord.ui.Button(label='Next', style=discord.ButtonStyle.primary, disabled=page >= total_pages - 1)
         previous.callback = self.previous
         next_button.callback = self.next
-        self.add_item(button_row(previous, next_button))
+        container.add_item(button_row(previous, next_button))
+        self.add_item(container)
 
     async def previous(self, interaction: discord.Interaction):
         await interaction.response.edit_message(view=ProfileView(self.profile, self.stats, self.assembled, self.page - 1))
