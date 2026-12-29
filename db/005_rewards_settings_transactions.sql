@@ -66,7 +66,7 @@ begin
   select * into p from public.player_profiles where id = p_profile_id for update;
   if not found then raise exception 'Player profile not found'; end if;
   current_level := 1 + (p.experience / 100);
-  if current_level <= p.last_level_reward then
+  if current_level <= 1 or current_level <= p.last_level_reward then
     return query select current_level, 0, true;
     return;
   end if;

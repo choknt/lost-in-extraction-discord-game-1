@@ -4,21 +4,21 @@ An English-language Discord collectible game bot for collecting weapon parts thr
 
 ## What this project does
 
-The bot counts every message sent by a human member, including short messages and spam messages, while ignoring messages sent by bots. Every `DROP_EVERY_MESSAGES` counted messages trigger a randomized weapon-part drop. Players can inspect their profile and collection progress, keep duplicate parts, sell parts for credits, buy green, purple, and orange keys, and open keys for randomized parts. Game messages use Discord Components V2 layouts with Cloudinary artwork.
+The bot counts every message sent by a human member, including short messages and spam messages, while ignoring messages sent by bots. Every `DROP_EVERY_MESSAGES` counted messages trigger a randomized weapon-part drop. Players can inspect their profile and collection progress, keep duplicate parts, sell duplicate parts for credits, buy Common (green), Epic (purple), and Legendary (orange) keys, open multiple boxes at once, and assemble weapons after collecting all six unique parts. Game messages use Discord Components V2 layouts with Cloudinary artwork.
 
 ## Commands
 
 - `/profile [user]` — View a player profile and collection progress.
-- `/inventory [page]` — View collected weapon parts with per-weapon progress.
-- `/collection [page]` — View every weapon and completion status.
+- `/inventory` — View collected weapon parts grouped by rarity with Previous/Next buttons.
+- `/collection` — View every weapon grouped by rarity with Previous/Next buttons.
+- `/assemble` — Register every weapon for which all six unique parts have been collected.
 - `/leaderboard [kind] [page]` — Rank players by drops, messages, credits, or collection XP.
 - `/help` — View the player guide and available commands.
 - `/daily` — Claim a daily Credits, key, and XP reward.
-- `/claim-level-reward` — Claim an available level-up Credits reward.
-- `/shop` — View the key shop.
-- `/buy <color> [quantity]` — Buy green, purple, or orange keys.
-- `/open-key <green|purple|orange>` — Open one key and receive a random part.
-- `/sell <part> [quantity]` — Select a collected part with autocomplete and sell it for credits.
+- `/shop` — Select a key and use quantity buttons: +1, +10, +100, or +1,000.
+- `/buy <color> [quantity]` — Buy Common, Epic, or Legendary keys with Discord choices.
+- `/open-key` — Select a key and open 1, 5, 10, 100, or 1,000 boxes; rewards are listed together.
+- `/sell` — Select duplicate parts and choose a sale quantity with buttons.
 - `/set-drop-channel <channel>` — Configure the single announcement channel for weapon drops. Restricted to the configured game administrator.
 - `/set-drop-rate <messages>` — Configure the message threshold for this server. Game administrator only.
 - `/set-drops-enabled <enabled>` — Enable or disable counting and drops for this server. Game administrator only.
@@ -36,7 +36,7 @@ The current game administrator is Discord user ID `770227564442026024`. After de
 1. Create a Discord Application and Bot, then enable **Message Content Intent**.
 2. Copy `.env.example` to `.env`.
 3. Set the Discord token, Supabase URL, Supabase **service-role key**, Cloudinary cloud name, `DROP_EVERY_MESSAGES`, and `DISCORD_ADMIN_USER_ID`. The service-role key must stay server-side and must never be committed or exposed to users.
-4. Apply `db/001_initial_schema.sql`, `db/002_seed_weapons.sql`, `db/004_configurable_drop_and_production_security.sql`, and `db/005_rewards_settings_transactions.sql` to Supabase, or use the already provisioned project. Do not apply the old permissive `db/003_bot_mvp_policies.sql` in production.
+4. Apply `db/001_initial_schema.sql`, `db/002_seed_weapons.sql`, `db/004_configurable_drop_and_production_security.sql`, `db/005_rewards_settings_transactions.sql`, `db/006_assembled_weapons_batch_open.sql`, and `db/007_rpg7_legendary.sql` to Supabase, or use the already provisioned project. Do not apply the old permissive `db/003_bot_mvp_policies.sql` in production.
 5. Run `python scripts/seed_weapons.py` to seed 35 weapons and six parts per weapon.
 6. Install dependencies with `pip install -r requirements.txt`.
 7. Start the bot with `python -m bot`.

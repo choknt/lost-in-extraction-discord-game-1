@@ -10,7 +10,7 @@ import discord
 from discord import app_commands
 from supabase import create_client
 from .config import Settings
-from .game import GameService, RARITY_NAMES, RARITY_COLORS, KEY_PRICES, KEY_LABELS
+from .game import GameService, RARITY_NAMES, RARITY_COLORS, KEY_PRICES, KEY_LABELS, KEY_RARITIES
 
 logging.basicConfig(level=logging.INFO)
 settings = Settings.from_env()
@@ -42,6 +42,273 @@ def v2_view(content: str, *, color: int = 0x5865F2, image_url: str | None = None
         ])
     view.add_item(discord.ui.Container(*children, accent_color=color))
     return view
+
+
+def button_row(*buttons: discord.ui.Button) -> discord.ui.ActionRow:
+    return discord.ui.ActionRow(*buttons)
+
+
+class ShopView(discord.ui.LayoutView):
+    def __init__(self, profile: dict):
+        super().__init__(timeout=300)
+        self.profile = profile
+        content = '# Shop\n\n**Select a key to purchase:**\n\n'
+        content += '\n'.join(f'**{KEY_LABELS[color]}** — {KEY_PRICES[color]:,} Credits each' for color in KEY_PRICES)
+        content += f'\n\n**Your Credits:** {int(profile["credits"]):,}'
+        self.add_item(discord.ui.Container(discord.ui.TextDisplay(content), accent_color=0xF59E0B))
+        select = discord.ui.Select(placeholder='Make a selection', options=[
+            discord.SelectOption(label=KEY_LABELS[color], value=color, description=f'{KEY_PRICES[color]:,} Credits each')
+            for color in KEY_PRICES
+        ])
+        select.callback = self.select_key
+        self.add_item(discord.ui.ActionRow(select))
+
+    async def select_key(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=PurchaseView(self.profile, interaction.data['values'][0]))
+
+
+class PurchaseView(discord.ui.LayoutView):
+    def __init__(self, profile: dict, color: str, message: str | None = None):
+        super().__init__(timeout=300)
+        self.profile = profile
+        self.color = color
+        text = message or (
+            f'# Buy {KEY_LABELS[color]}\n\n'
+            f'**Your Credits:** {int(profile["credits"]):,}\n\n'
+            'Choose how many keys to buy:'
+        )
+        self.add_item(discord.ui.Container(discord.ui.TextDisplay(text), accent_color=0x22C55E))
+        buttons = []
+        for quantity in (1, 10, 100, 1000):
+            button = discord.ui.Button(label=f'+{quantity:,} ({KEY_PRICES[color] * quantity:,})', style=discord.ButtonStyle.primary)
+            button.custom_id = f'purchase:{quantity}'
+            button.callback = self.purchase
+            buttons.append(button)
+        self.add_item(button_row(*buttons))
+        back = discord.ui.Button(label='Back to Shop', style=discord.ButtonStyle.secondary)
+        back.callback = self.back
+        self.add_item(button_row(back))
+
+    async def purchase(self, interaction: discord.Interaction):
+        quantity = int(interaction.data['custom_id'].split(':')[1])
+        await interaction.response.defer()
+        try:
+            total = game.buy_key(self.profile, self.color, quantity)
+            keys = game.keys(self.profile['id'])[self.color]
+            balance = game.profile_balance(self.profile['id'])
+            message = (f'# Purchase Complete\n\nBought **{KEY_LABELS[self.color]} ×{quantity:,}**.\n'
+                       f'Spent **{total:,} Credits**.\n**Keys owned:** {keys:,}\n**Credits remaining:** {balance:,}')
+        except Exception as ex:
+            message = f'Purchase failed: {ex}'
+        await interaction.followup.edit_message(interaction.message.id, view=PurchaseView({**self.profile, 'credits': game.profile_balance(self.profile['id'])}, self.color, message))
+
+    async def back(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=ShopView(self.profile))
+
+
+class OpenKeyView(discord.ui.LayoutView):
+    def __init__(self, profile: dict):
+        super().__init__(timeout=300)
+        self.profile = profile
+        keys = game.keys(profile['id'])
+        content = '# Open Keys\n\n**Select a key type:**\n\n' + '\n'.join(
+            f'**{KEY_LABELS[color]}** — {keys[color]:,} available' for color in KEY_RARITIES
+        )
+        self.add_item(discord.ui.Container(discord.ui.TextDisplay(content), accent_color=0xA855F7))
+        select = discord.ui.Select(placeholder='Make a selection', options=[
+            discord.SelectOption(label=f'{KEY_LABELS[color]} ({keys[color]:,})', value=color, description=f'Open {RARITY_NAMES[KEY_RARITIES[color]]} parts')
+            for color in KEY_RARITIES
+        ])
+        select.callback = self.select_key
+        self.add_item(discord.ui.ActionRow(select))
+
+    async def select_key(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=OpenQuantityView(self.profile, interaction.data['values'][0]))
+
+
+class OpenQuantityView(discord.ui.LayoutView):
+    def __init__(self, profile: dict, color: str):
+        super().__init__(timeout=300)
+        self.profile = profile
+        self.color = color
+        available = game.keys(profile['id'])[color]
+        content = (f'# Open {KEY_LABELS[color]}\n\n**Available:** {available:,}\n'
+                   f'**Rarity:** {RARITY_NAMES[KEY_RARITIES[color]]}\n\nChoose how many boxes to open:')
+        self.add_item(discord.ui.Container(discord.ui.TextDisplay(content), accent_color=RARITY_COLORS[KEY_RARITIES[color]]))
+        buttons = []
+        for quantity in (1, 5, 10, 100, 1000):
+            button = discord.ui.Button(label=f'{quantity:,} box' if quantity == 1 else f'{quantity:,} boxes', style=discord.ButtonStyle.primary, disabled=quantity > available)
+            button.custom_id = f'open:{quantity}'
+            button.callback = self.open_boxes
+            buttons.append(button)
+        self.add_item(button_row(*buttons))
+        back = discord.ui.Button(label='Back to Keys', style=discord.ButtonStyle.secondary)
+        back.callback = self.back
+        self.add_item(button_row(back))
+
+    async def open_boxes(self, interaction: discord.Interaction):
+        quantity = int(interaction.data['custom_id'].split(':')[1])
+        await interaction.response.defer()
+        try:
+            _, rewards = game.open_keys_batch(self.profile, self.color, quantity)
+            lines = [f'• **{row["weapons"]["name"]} — {row["name"]}** ×{row["quantity_opened"]}' for row in rewards]
+            content = (f'# Boxes Opened\n\nOpened **{quantity:,} {KEY_LABELS[self.color]}**.\n\n'
+                       + ('\n'.join(lines) if lines else 'No rewards were returned.'))
+            view = v2_view(content, color=RARITY_COLORS[KEY_RARITIES[self.color]])
+        except Exception as ex:
+            view = v2_view(f'# Unable to Open Boxes\n\n{ex}', color=0xEF4444)
+        await interaction.followup.edit_message(interaction.message.id, view=view)
+
+    async def back(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=OpenKeyView(self.profile))
+
+
+class CollectionView(discord.ui.LayoutView):
+    def __init__(self, rows: list[dict], page: int = 0):
+        super().__init__(timeout=300)
+        self.rows = sorted(rows, key=lambda row: (row['rarity'], row['name']))
+        self.page = page
+        page_size = 8
+        selected = self.rows[page * page_size:(page + 1) * page_size]
+        lines = []
+        current_rarity = None
+        for row in selected:
+            if row['rarity'] != current_rarity:
+                if lines:
+                    lines.append('')
+                current_rarity = row['rarity']
+                lines.append(f'**{RARITY_NAMES[row["rarity"]].upper()}**')
+            status = 'COMPLETED' if row['completed'] else 'In progress'
+            lines.append(f'• **{row["name"]}** — {row["owned"]}/{row["total"]} parts · {status}')
+        total_pages = max(1, (len(self.rows) + page_size - 1) // page_size)
+        self.add_item(discord.ui.Container(discord.ui.TextDisplay(f'# Weapon Collection · {page + 1}/{total_pages}\n\n' + '\n'.join(lines)), accent_color=0xA855F7))
+        previous = discord.ui.Button(label='Previous', style=discord.ButtonStyle.secondary, disabled=page <= 0)
+        next_button = discord.ui.Button(label='Next', style=discord.ButtonStyle.primary, disabled=page >= total_pages - 1)
+        previous.callback = self.previous
+        next_button.callback = self.next
+        self.add_item(button_row(previous, next_button))
+
+    async def previous(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=CollectionView(self.rows, self.page - 1))
+
+    async def next(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=CollectionView(self.rows, self.page + 1))
+
+
+class InventoryView(discord.ui.LayoutView):
+    def __init__(self, rows: list[dict], progress: dict, page: int = 0):
+        super().__init__(timeout=300)
+        self.rows = sorted(rows, key=lambda row: (row['weapon_parts']['rarity'], row['weapon_parts']['weapons']['name'], row['weapon_parts']['name']))
+        self.progress = progress
+        self.page = page
+        page_size = 8
+        selected = self.rows[page * page_size:(page + 1) * page_size]
+        lines = []
+        current_rarity = None
+        for row in selected:
+            part = row['weapon_parts']
+            rarity = part['rarity']
+            if rarity != current_rarity:
+                if lines:
+                    lines.append('')
+                current_rarity = rarity
+                lines.append(f'**{RARITY_NAMES[rarity].upper()}**')
+            progress_value = progress.get(part.get('weapon_id'), (0, 0))
+            lines.append(f'• {part["weapons"]["name"]} — {part["name"]} ×{row["quantity"]} ({progress_value[0]}/{progress_value[1]} parts)')
+        total_pages = max(1, (len(self.rows) + page_size - 1) // page_size)
+        self.add_item(discord.ui.Container(discord.ui.TextDisplay(f'# Part Inventory · {page + 1}/{total_pages}\n\n' + '\n'.join(lines)), accent_color=0x22C55E))
+        previous = discord.ui.Button(label='Previous', style=discord.ButtonStyle.secondary, disabled=page <= 0)
+        next_button = discord.ui.Button(label='Next', style=discord.ButtonStyle.primary, disabled=page >= total_pages - 1)
+        previous.callback = self.previous
+        next_button.callback = self.next
+        self.add_item(button_row(previous, next_button))
+
+    async def previous(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=InventoryView(self.rows, self.progress, self.page - 1))
+
+    async def next(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=InventoryView(self.rows, self.progress, self.page + 1))
+
+
+class SellView(discord.ui.LayoutView):
+    def __init__(self, profile: dict, rows: list[dict]):
+        super().__init__(timeout=300)
+        self.profile = profile
+        self.rows = rows
+        content = '# Sell Duplicate Parts\n\nOnly duplicate copies are sellable. Your original collection copy is kept.\n\n'
+        content += '\n\n'.join(f'**{row["weapon_parts"]["weapons"]["name"]} — {row["weapon_parts"]["name"]}** · Sellable: {row["quantity"] - 1}' for row in rows)
+        self.add_item(discord.ui.Container(discord.ui.TextDisplay(content), accent_color=0xEF4444))
+        options = [discord.SelectOption(label=f'{row["weapon_parts"]["weapons"]["name"]} — {row["weapon_parts"]["name"]}', value=row['part_id'], description=f'{row["quantity"] - 1} duplicate copies') for row in rows[:25]]
+        select = discord.ui.Select(placeholder='Make a selection', options=options)
+        select.callback = self.select_part
+        self.add_item(discord.ui.ActionRow(select))
+
+    async def select_part(self, interaction: discord.Interaction):
+        part_id = interaction.data['values'][0]
+        row = next(row for row in self.rows if row['part_id'] == part_id)
+        await interaction.response.edit_message(view=SellQuantityView(self.profile, row))
+
+
+class SellQuantityView(discord.ui.LayoutView):
+    def __init__(self, profile: dict, row: dict):
+        super().__init__(timeout=300)
+        self.profile = profile
+        self.row = row
+        part = row['weapon_parts']
+        maximum = row['quantity'] - 1
+        self.add_item(discord.ui.Container(discord.ui.TextDisplay(
+            f'# Sell {part["weapons"]["name"]} — {part["name"]}\n\nSellable copies: **{maximum}**\nPrice per copy: **{part["sell_price"]:,} Credits**'
+        ), accent_color=0xEF4444))
+        buttons = []
+        for quantity in (1, 5, 10, 100, 1000):
+            button = discord.ui.Button(label=f'Sell {quantity:,}', style=discord.ButtonStyle.danger, disabled=quantity > maximum)
+            button.custom_id = f'sell:{quantity}'
+            button.callback = self.sell_part
+            buttons.append(button)
+        self.add_item(button_row(*buttons))
+
+    async def sell_part(self, interaction: discord.Interaction):
+        quantity = int(interaction.data['custom_id'].split(':')[1])
+        await interaction.response.defer()
+        try:
+            value, name = game.sell(self.profile, self.row['part_id'], quantity)
+            message = f'# Sale Complete\n\nSold **{name} ×{quantity:,}**.\nReceived **{value:,} Credits**.'
+        except Exception as ex:
+            message = f'# Sale Failed\n\n{ex}'
+        await interaction.followup.edit_message(interaction.message.id, view=v2_view(message, color=0x22C55E))
+
+
+class ProfileView(discord.ui.LayoutView):
+    def __init__(self, profile: dict, stats: dict, assembled: list[dict], page: int = 0):
+        super().__init__(timeout=300)
+        self.profile = profile
+        self.stats = stats
+        self.assembled = assembled
+        self.page = page
+        total_pages = len(assembled) + 1
+        if page == 0:
+            keys = stats['keys']
+            content = (f'# Profile: {profile["display_name"]}\n\n**Credits:** {profile["credits"]:,}\n'
+                       f'**Level / XP:** {1 + profile["experience"] // 100} / {profile["experience"]:,}\n'
+                       f'**Messages:** {profile["message_count"]:,}\n**Parts:** {stats["unique_parts"]} unique / {stats["total_parts"]} total\n'
+                       f'**Assembled weapons:** {len(assembled)}\n**Keys:** Common {keys["green"]} · Epic {keys["purple"]} · Legendary {keys["orange"]}\n\n'
+                       'Use the Next button to view assembled weapons.')
+            self.add_item(discord.ui.Container(discord.ui.TextDisplay(f'{content}\n\nPage 1/{total_pages}'), accent_color=0x5865F2))
+        else:
+            weapon = assembled[page - 1]['weapons']
+            content = f'# Assembled Weapon · {page}/{len(assembled)}\n\n**{weapon["name"]}**\n**Status:** Fully assembled\n**Rarity:** {RARITY_NAMES.get(weapon["rarity"], "Unknown")}'
+            self.add_item(discord.ui.Container(discord.ui.TextDisplay(content), discord.ui.Separator(), discord.ui.Section(discord.ui.TextDisplay('Weapon artwork'), accessory=discord.ui.Thumbnail(weapon['image_url'])), accent_color=RARITY_COLORS.get(weapon['rarity'], 0x5865F2)))
+        previous = discord.ui.Button(label='Previous', style=discord.ButtonStyle.secondary, disabled=page <= 0)
+        next_button = discord.ui.Button(label='Next', style=discord.ButtonStyle.primary, disabled=page >= total_pages - 1)
+        previous.callback = self.previous
+        next_button.callback = self.next
+        self.add_item(button_row(previous, next_button))
+
+    async def previous(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=ProfileView(self.profile, self.stats, self.assembled, self.page - 1))
+
+    async def next(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=ProfileView(self.profile, self.stats, self.assembled, self.page + 1))
 
 
 async def profile_for(interaction: discord.Interaction, user: discord.Member | discord.User | None = None):
@@ -214,9 +481,9 @@ async def admin_add_credits(interaction: discord.Interaction, user: discord.Memb
 @tree.command(name='admin-give-key', description='Admin: give keys to a player')
 @app_commands.describe(user='The player to receive keys', color='green, purple, or orange', quantity='Number of keys')
 @app_commands.choices(color=[
-    app_commands.Choice(name='Green Key', value='green'),
-    app_commands.Choice(name='Purple Key', value='purple'),
-    app_commands.Choice(name='Orange Key', value='orange'),
+    app_commands.Choice(name='Common Key (Green)', value='green'),
+    app_commands.Choice(name='Epic Key (Purple)', value='purple'),
+    app_commands.Choice(name='Legendary Key (Orange)', value='orange'),
 ])
 async def admin_give_key(interaction: discord.Interaction, user: discord.Member, color: app_commands.Choice[str], quantity: app_commands.Range[int, 1, 100]):
     if not admin_only(interaction):
@@ -290,7 +557,7 @@ async def admin_view_player(interaction: discord.Interaction, user: discord.Memb
         f'**Boxes opened:** {summary["total_boxes_opened"]:,}\n'
         f'**Experience:** {summary["experience"]:,}\n'
         f'**Parts:** {summary["unique_parts"]} unique / {summary["total_parts"]} total\n'
-        f'**Keys:** Green {keys["green"]} · Purple {keys["purple"]} · Orange {keys["orange"]}'
+        f'**Keys:** Common {keys["green"]} · Epic {keys["purple"]} · Legendary {keys["orange"]}'
     )
     await interaction.followup.send(view=v2_view(content, color=0xEF4444), ephemeral=True)
 
@@ -303,21 +570,12 @@ async def profile(interaction: discord.Interaction, user: discord.Member | None 
     await interaction.response.defer()
     p = await profile_for(interaction, user)
     stats = game.profile_stats(p)
-    content = (
-        f'# Profile: {p["display_name"]}\n\n'
-        f'**Credits:** {p["credits"]:,}\n'
-        f'**Level / XP:** {1 + p["experience"] // 100} / {p["experience"]:,}\n'
-        f'**Messages:** {p["message_count"]:,} ({p["message_count"] % settings.drop_every_messages}/{settings.drop_every_messages})\n'
-        f'**Parts:** {stats["unique_parts"]} unique / {stats["total_parts"]} total\n'
-        f'**Weapons with progress:** {stats["weapons_with_parts"]}/{stats["total_weapons"]}\n'
-        f'**Keys:** Green {stats["keys"]["green"]} · Purple {stats["keys"]["purple"]} · Orange {stats["keys"]["orange"]}'
-    )
-    await interaction.followup.send(view=v2_view(content))
+    assembled = game.sync_assembled_weapons(p['id'])
+    await interaction.followup.send(view=ProfileView(p, stats, assembled))
 
 
 @tree.command(name='inventory', description='View collected weapon parts')
-@app_commands.describe(page='Inventory page number')
-async def inventory(interaction: discord.Interaction, page: app_commands.Range[int, 1, 20] = 1):
+async def inventory(interaction: discord.Interaction):
     await interaction.response.defer()
     p = await profile_for(interaction)
     rows = game.inventory(p['id'])
@@ -327,19 +585,7 @@ async def inventory(interaction: discord.Interaction, page: app_commands.Range[i
             ephemeral=True,
         )
     progress = game.inventory_progress(p['id'], rows)
-    page_size = 20
-    start = (page - 1) * page_size
-    selected_rows = rows[start:start + page_size]
-    if not selected_rows:
-        return await interaction.followup.send(f'Inventory page {page} is empty. You have {len(rows)} collected part types.', ephemeral=True)
-    lines = [
-        f'• {r["weapon_parts"]["weapons"]["name"]} — {r["weapon_parts"]["name"]} ×{r["quantity"]} '
-        f'({progress.get(r["weapon_parts"].get("weapon_id"), (0, 0))[0]}/{progress.get(r["weapon_parts"].get("weapon_id"), (0, 0))[1]} parts) '
-        f'({RARITY_NAMES.get(r["weapon_parts"]["rarity"], "-")})'
-        for r in selected_rows
-    ]
-    total_pages = max(1, (len(rows) + page_size - 1) // page_size)
-    await interaction.followup.send(view=v2_view(f'# Part Inventory · Page {page}/{total_pages}\n\n' + '\n'.join(lines), color=0x22C55E))
+    await interaction.followup.send(view=InventoryView(rows, progress))
 
 
 @tree.command(name='help', description='Learn how to play Lost In Extraction')
@@ -349,14 +595,15 @@ async def help_command(interaction: discord.Interaction):
         'Send messages in the community to progress toward a random weapon-part drop. Duplicate parts are kept and can be sold.\n\n'
         '**Player commands**\n'
         '`/profile` · View credits, level, XP, keys, and progress.\n'
-        '`/inventory [page]` · View collected parts and weapon progress.\n'
-        '`/collection [page]` · View every weapon and completion status.\n'
+        '`/inventory` · View collected parts with Previous/Next buttons.\n'
+        '`/collection` · View every weapon grouped by rarity with Previous/Next buttons.\n'
         '`/leaderboard` · See the community rankings.\n'
         '`/daily` · Claim one daily reward.\n'
-        '`/shop` · View key prices.\n'
-        '`/buy` · Purchase a key.\n'
-        '`/open-key` · Open a key for a random part.\n'
-        '`/sell` · Sell duplicate parts for Credits.\n\n'
+        '`/shop` · Select a key and purchase quantity with buttons.\n'
+        '`/buy` · Purchase a selected key quantity.\n'
+        '`/open-key` · Select a key and open 1, 5, 10, 100, or 1,000 boxes.\n'
+        '`/sell` · Select duplicate parts and sell them with buttons.\n'
+        '`/assemble` · Assemble every weapon with all six unique parts.\n\n'
         '**Drop rule**\n'
         f'Every {settings.drop_every_messages} human messages count toward a drop. Drops are announced in the configured drop channel.'
     )
@@ -364,24 +611,11 @@ async def help_command(interaction: discord.Interaction):
 
 
 @tree.command(name='collection', description='View weapon collection completion')
-@app_commands.describe(page='Collection page number')
-async def collection(interaction: discord.Interaction, page: app_commands.Range[int, 1, 10] = 1):
+async def collection(interaction: discord.Interaction):
     await interaction.response.defer()
     p = await profile_for(interaction)
     rows = game.collection(p['id'])
-    page_size = 15
-    start = (page - 1) * page_size
-    selected = rows[start:start + page_size]
-    if not selected:
-        return await interaction.followup.send(f'Collection page {page} is empty.', ephemeral=True)
-    lines = []
-    for row in selected:
-        status = 'COMPLETE' if row['completed'] else 'In progress'
-        lines.append(f'• **{row["name"]}** — {row["owned"]}/{row["total"]} parts · {status}')
-    total_pages = max(1, (len(rows) + page_size - 1) // page_size)
-    await interaction.followup.send(view=v2_view(
-        f'# Weapon Collection · Page {page}/{total_pages}\n\n' + '\n'.join(lines), color=0xA855F7,
-    ))
+    await interaction.followup.send(view=CollectionView(rows))
 
 
 @tree.command(name='leaderboard', description='View community game rankings')
@@ -415,66 +649,50 @@ async def daily(interaction: discord.Interaction):
         if 'already claimed' in str(ex).lower():
             return await interaction.followup.send('You have already claimed today\'s reward. Come back tomorrow.', ephemeral=True)
         raise
+    game.level_reward(p['id'])
     await interaction.followup.send(
         f'**Daily reward claimed!** Day streak: **{reward["daily_streak"]}**\n'
-        f'Received **{reward["credits_reward"]:,} Credits**, **{reward["key_color"].title()} Key ×{reward["key_amount"]}**, and **{reward["xp_reward"]} XP**.',
+        f'Received **{reward["credits_reward"]:,} Credits**, **{KEY_LABELS[reward["key_color"]]} ×{reward["key_amount"]}**, and **{reward["xp_reward"]} XP**.',
         ephemeral=True,
     )
 
 
-@tree.command(name='claim-level-reward', description='Claim an available level reward')
-async def claim_level_reward(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True)
-    p = await profile_for(interaction)
-    reward = game.level_reward(p['id'])
-    if reward['already_claimed']:
-        return await interaction.followup.send(f'No new level reward is available. Current level: **{reward["level"]}**.', ephemeral=True)
-    await interaction.followup.send(f'Level **{reward["level"]}** reward claimed: **{reward["credits_reward"]:,} Credits**.', ephemeral=True)
-
-
 @tree.command(name='shop', description='View the key shop and prices')
 async def shop(interaction: discord.Interaction):
-    lines = [f'**{KEY_LABELS[c]}** — {KEY_PRICES[c]:,} Credits' for c in KEY_PRICES]
-    content = '# Key Shop\n\n' + '\n'.join(lines) + '\n\nUse `/buy color quantity` to purchase keys.'
-    await interaction.response.send_message(view=v2_view(content, color=0xF59E0B))
+    if not interaction.guild:
+        return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
+    await interaction.response.defer()
+    profile = await profile_for(interaction)
+    await interaction.followup.send(view=ShopView(profile))
 
 
 @tree.command(name='buy', description='Buy keys from the shop')
 @app_commands.describe(color='green, purple, or orange', quantity='quantity')
-async def buy(interaction: discord.Interaction, color: str, quantity: app_commands.Range[int, 1, 10] = 1):
+@app_commands.choices(color=[
+    app_commands.Choice(name='Common Key (Green)', value='green'),
+    app_commands.Choice(name='Epic Key (Purple)', value='purple'),
+    app_commands.Choice(name='Legendary Key (Orange)', value='orange'),
+])
+async def buy(interaction: discord.Interaction, color: app_commands.Choice[str], quantity: app_commands.Range[int, 1, 1000] = 1):
     await interaction.response.defer()
     p = await profile_for(interaction)
     try:
-        total = game.buy_key(p, color.lower(), quantity)
-    except ValueError as ex:
+        total = game.buy_key(p, color.value, quantity)
+        balance = game.profile_balance(p['id'])
+        keys = game.keys(p['id'])[color.value]
+    except Exception as ex:
         return await interaction.followup.send(str(ex), ephemeral=True)
-    content = f'# Purchase Complete\n\nBought **{KEY_LABELS[color.lower()]} ×{quantity}**.\nSpent **{total:,} Credits**.'
+    content = f'# Purchase Complete\n\nBought **{KEY_LABELS[color.value]} ×{quantity:,}**.\nSpent **{total:,} Credits**.\n**Keys owned:** {keys:,}\n**Credits remaining:** {balance:,}'
     await interaction.followup.send(view=v2_view(content, color=0x22C55E))
 
 
 @tree.command(name='open-key', description='Use a key to open a random part box')
-@app_commands.describe(color='green, purple, or orange')
-async def open_key(interaction: discord.Interaction, color: str):
+async def open_key(interaction: discord.Interaction):
+    if not interaction.guild:
+        return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
     await interaction.response.defer()
     p = await profile_for(interaction)
-    try:
-        part, quantity = game.open_key(p, color.lower())
-    except ValueError as ex:
-        return await interaction.followup.send(str(ex), ephemeral=True)
-    weapon = part['weapons']
-    owned_parts, total_parts = game.collection_progress(p['id'], part['weapon_id'])
-    content = (
-        '# Key Opened!\n'
-        f'**{weapon["name"]} — {part["name"]}**\n\n'
-        f'**Rarity:** {RARITY_NAMES.get(part["rarity"], "Unknown")}\n'
-        f'**Quantity owned:** {quantity}\n'
-        f'**Weapon collection:** {owned_parts}/{total_parts} parts'
-    )
-    await interaction.followup.send(view=v2_view(
-        content,
-        color=RARITY_COLORS.get(part['rarity'], 0x5865F2),
-        image_url=weapon['image_url'],
-    ))
+    await interaction.followup.send(view=OpenKeyView(p))
 
 
 async def part_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
@@ -499,19 +717,23 @@ async def part_autocomplete(interaction: discord.Interaction, current: str) -> l
 
 
 @tree.command(name='sell', description='Sell a collected weapon part')
-@app_commands.describe(part_id='Choose a collected part', quantity='quantity')
-@app_commands.autocomplete(part_id=part_autocomplete)
-async def sell(interaction: discord.Interaction, part_id: str, quantity: app_commands.Range[int, 1, 100] = 1):
+async def sell(interaction: discord.Interaction):
     await interaction.response.defer()
     p = await profile_for(interaction)
-    try:
-        value, name = game.sell(p, part_id, quantity)
-    except ValueError as ex:
-        return await interaction.followup.send(str(ex), ephemeral=True)
-    await interaction.followup.send(view=v2_view(
-        f'# Sale Complete\n\nSold **{name} ×{quantity}**.\nReceived **{value:,} Credits**.',
-        color=0x22C55E,
-    ))
+    rows = game.sellable_inventory(p['id'])
+    if not rows:
+        return await interaction.followup.send(view=v2_view('# Nothing to Sell\n\nYou have no duplicate weapon parts available for sale.', color=0xEF4444))
+    await interaction.followup.send(view=SellView(p, rows))
+
+
+@tree.command(name='assemble', description='Assemble every weapon for which you have all six parts')
+async def assemble(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    p = await profile_for(interaction)
+    assembled = game.sync_assembled_weapons(p['id'])
+    if not assembled:
+        return await interaction.followup.send('No weapon is ready to assemble yet. Collect all six unique parts of a weapon first.', ephemeral=True)
+    await interaction.followup.send(f'You have **{len(assembled)} assembled weapon(s)**. Use `/profile` and press **Next** to view them with artwork.', ephemeral=True)
 
 
 class HealthHandler(BaseHTTPRequestHandler):

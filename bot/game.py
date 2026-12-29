@@ -7,7 +7,8 @@ PART_TYPES = ('barrel', 'frame', 'bolt', 'magazine', 'stock', 'sight')
 RARITY_NAMES = {1: 'Common', 2: 'Uncommon', 3: 'Rare', 4: 'Epic', 5: 'Legendary'}
 RARITY_COLORS = {1: 0x9CA3AF, 2: 0x22C55E, 3: 0x3B82F6, 4: 0xA855F7, 5: 0xF97316}
 KEY_PRICES = {'green': 500, 'purple': 1500, 'orange': 4000}
-KEY_LABELS = {'green': 'Green Key', 'purple': 'Purple Key', 'orange': 'Orange Key'}
+KEY_LABELS = {'green': 'Common Key', 'purple': 'Epic Key', 'orange': 'Legendary Key'}
+KEY_RARITIES = {'green': 1, 'purple': 4, 'orange': 5}
 
 class GameService:
     def __init__(self, db: Client, cloudinary_url, drop_every: int = 20):
@@ -133,6 +134,7 @@ class GameService:
 
     def admin_reset_player(self, profile: dict):
         self.db.table('player_parts').delete().eq('player_id', profile['id']).execute()
+        self.db.table('assembled_weapons').delete().eq('player_id', profile['id']).execute()
         self.db.table('player_keys').upsert({
             'player_id': profile['id'], 'green': 0, 'purple': 0, 'orange': 0,
         }, on_conflict='player_id').execute()
@@ -142,6 +144,9 @@ class GameService:
             'total_drops': 0,
             'total_boxes_opened': 0,
             'experience': 0,
+            'daily_claimed_at': None,
+            'daily_streak': 0,
+            'last_level_reward': 0,
         }
         self.db.table('player_profiles').update(reset_values).eq('id', profile['id']).execute()
         self.db.table('game_transactions').insert({
@@ -166,7 +171,11 @@ class GameService:
             'keys': stats['keys'],
         }
 
-    def choose_part(self):
+    def choose_part(self, rarity: int | None = None):
+        if rarity is not None:
+            parts = self.db.table('weapon_parts').select('*, weapons(name,slug,rarity,image_url)').eq('rarity', rarity).execute().data
+            if parts:
+                return random.choice(parts)
         weights = [1] * 55 + [2] * 25 + [3] * 13 + [4] * 6 + [5] * 1
         rarity = random.choice(weights)
         parts = self.db.table('weapon_parts').select('*, weapons(name,slug,rarity,image_url)').eq('rarity', rarity).execute().data
@@ -178,8 +187,13 @@ class GameService:
         current = self.db.table('player_parts').select('quantity').eq('player_id', profile['id']).eq('part_id', part['id']).execute().data
         quantity = (current[0]['quantity'] if current else 0) + 1
         self.db.table('player_parts').upsert({'player_id': profile['id'], 'part_id': part['id'], 'quantity': quantity}, on_conflict='player_id,part_id').execute()
-        self.db.table('player_profiles').update({'total_drops': profile.get('total_drops', 0) + 1, 'experience': profile.get('experience', 0) + 10}).eq('id', profile['id']).execute()
+        new_experience = profile.get('experience', 0) + 10
+        self.db.table('player_profiles').update({'total_drops': profile.get('total_drops', 0) + 1, 'experience': new_experience}).eq('id', profile['id']).execute()
         self.db.table('game_transactions').insert({'guild_id': profile['guild_id'], 'discord_user_id': profile['discord_user_id'], 'transaction_type': 'drop', 'item_slug': part['weapons']['slug'], 'quantity': 1, 'metadata': {'part_id': part['id'], 'part_type': part['part_type']}}).execute()
+        if quantity == 1:
+            self.sync_assembled_weapons(profile['id'])
+        if new_experience >= 100:
+            self.level_reward(profile['id'])
         return quantity
 
     def inventory(self, profile_id: str):
@@ -216,6 +230,10 @@ class GameService:
         rows = self.db.table('player_keys').select('green,purple,orange').eq('player_id', profile_id).execute().data
         return rows[0] if rows else {'green': 0, 'purple': 0, 'orange': 0}
 
+    def profile_balance(self, profile_id: str):
+        row = self.db.table('player_profiles').select('credits').eq('id', profile_id).maybe_single().execute()
+        return int(row.data['credits']) if row and row.data else 0
+
     def profile_stats(self, profile: dict):
         parts = self.inventory(profile['id'])
         unique = sum(1 for row in parts if row['quantity'] > 0)
@@ -240,6 +258,29 @@ class GameService:
             'owned': owned[weapon['id']], 'total': totals[weapon['id']],
             'completed': totals[weapon['id']] > 0 and owned[weapon['id']] >= totals[weapon['id']],
         } for weapon in weapons]
+
+    def sync_assembled_weapons(self, profile_id: str):
+        parts = self.db.table('weapon_parts').select('id,weapon_id').execute().data
+        owned_rows = self.db.table('player_parts').select('part_id,quantity').eq('player_id', profile_id).gt('quantity', 0).execute().data
+        owned_ids = {row['part_id'] for row in owned_rows}
+        weapon_parts = defaultdict(list)
+        for part in parts:
+            weapon_parts[part['weapon_id']].append(part['id'])
+        completed = [weapon_id for weapon_id, part_ids in weapon_parts.items() if set(part_ids).issubset(owned_ids)]
+        if completed:
+            self.db.table('assembled_weapons').upsert(
+                [{'player_id': profile_id, 'weapon_id': weapon_id} for weapon_id in completed],
+                on_conflict='player_id,weapon_id',
+            ).execute()
+        return (self.db.table('assembled_weapons')
+                .select('weapon_id,assembled_at,weapons(name,slug,rarity,image_url)')
+                .eq('player_id', profile_id)
+                .order('assembled_at')
+                .execute().data)
+
+    def sellable_inventory(self, profile_id: str):
+        rows = self.inventory(profile_id)
+        return [row for row in rows if int(row['quantity']) > 1]
 
     def leaderboard(self, guild_id: str, kind: str, limit: int = 10, offset: int = 0):
         fields = {
@@ -295,10 +336,31 @@ class GameService:
 
     def open_key(self, profile: dict, color: str):
         if color not in KEY_PRICES: raise ValueError('Invalid key color')
-        part = self.choose_part()
+        part = self.choose_part(KEY_RARITIES[color])
         result = self.db.rpc('open_key_transaction', {
             'p_profile_id': profile['id'], 'p_color': color, 'p_part_id': part['id'],
         }).execute().data
         if not result:
             raise ValueError(f'You do not have a {KEY_LABELS[color]}')
         return part, int(result[0]['new_part_quantity'])
+
+    def open_keys_batch(self, profile: dict, color: str, quantity: int):
+        if color not in KEY_RARITIES: raise ValueError('Invalid key color')
+        result = self.db.rpc('open_keys_batch', {
+            'p_profile_id': profile['id'], 'p_color': color,
+            'p_quantity': quantity, 'p_rarity': KEY_RARITIES[color],
+        }).execute().data
+        if not result:
+            raise ValueError(f'Not enough {KEY_LABELS[color]}s')
+        raw_rewards = result[0].get('rewards') or []
+        ids = [row['part_id'] for row in raw_rewards]
+        parts = self.db.table('weapon_parts').select('id,name,part_type,rarity,weapons(name,slug,image_url)').in_('id', ids).execute().data
+        by_id = {row['id']: row for row in parts}
+        counts = defaultdict(int)
+        for row in raw_rewards:
+            counts[row['part_id']] += 1
+        rewards = [{**by_id[part_id], 'quantity_opened': count} for part_id, count in counts.items() if part_id in by_id]
+        self.sync_assembled_weapons(profile['id'])
+        if profile.get('experience', 0) + quantity * 10 >= 100:
+            self.level_reward(profile['id'])
+        return int(result[0]['new_key_quantity']), rewards
