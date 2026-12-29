@@ -10,7 +10,7 @@ import discord
 from discord import app_commands
 from supabase import create_client
 from .config import Settings
-from .game import GameService, RARITY_NAMES, RARITY_COLORS, KEY_PRICES, KEY_LABELS, KEY_RARITIES
+from .game import GameService, RARITY_NAMES, RARITY_COLORS, KEY_PRICES, KEY_LABELS, KEY_RARITIES, KEY_LOOT_DESCRIPTIONS
 
 logging.basicConfig(level=logging.INFO)
 settings = Settings.from_env()
@@ -121,7 +121,7 @@ class OpenKeyView(discord.ui.LayoutView):
             f'**{KEY_LABELS[color]}** — {keys[color]:,} available' for color in KEY_RARITIES
         )
         select = discord.ui.Select(placeholder='Make a selection', options=[
-            discord.SelectOption(label=f'{KEY_LABELS[color]} ({keys[color]:,})', value=color, description=f'Open {RARITY_NAMES[KEY_RARITIES[color]]} parts')
+            discord.SelectOption(label=f'{KEY_LABELS[color]} ({keys[color]:,})', value=color, description=KEY_LOOT_DESCRIPTIONS[color])
             for color in KEY_RARITIES
         ])
         select.callback = self.select_key
@@ -142,7 +142,7 @@ class OpenQuantityView(discord.ui.LayoutView):
         self.color = color
         available = game.keys(profile['id'])[color]
         content = (f'# Open {KEY_LABELS[color]}\n\n**Available:** {available:,}\n'
-                   f'**Rarity:** {RARITY_NAMES[KEY_RARITIES[color]]}\n\nChoose how many boxes to open:')
+                   f'**Loot pool:** {KEY_LOOT_DESCRIPTIONS[color]}\n\nChoose how many boxes to open:')
         buttons = []
         for quantity in (1, 5, 10, 100, 1000):
             button = discord.ui.Button(label=f'{quantity:,} box' if quantity == 1 else f'{quantity:,} boxes', style=discord.ButtonStyle.primary, disabled=quantity > available)
@@ -221,16 +221,24 @@ class InventoryView(discord.ui.LayoutView):
         selected = self.rows[page * page_size:(page + 1) * page_size]
         lines = []
         current_rarity = None
+        current_weapon = None
         for row in selected:
             part = row['weapon_parts']
             rarity = part['rarity']
+            weapon_name = part['weapons']['name']
             if rarity != current_rarity:
                 if lines:
                     lines.append('')
                 current_rarity = rarity
+                current_weapon = None
                 lines.append(f'**{RARITY_NAMES[rarity].upper()}**')
             progress_value = progress.get(part.get('weapon_id'), (0, 0))
-            lines.append(f'• {part["weapons"]["name"]} — {part["name"]} ×{row["quantity"]} ({progress_value[0]}/{progress_value[1]} parts)')
+            if weapon_name != current_weapon:
+                if current_weapon is not None:
+                    lines.append('')
+                current_weapon = weapon_name
+                lines.append(f'**{weapon_name}** — {progress_value[0]}/{progress_value[1]} parts')
+            lines.append(f'• {part["part_type"].title()} ×{row["quantity"]}')
         total_pages = max(1, (len(self.rows) + page_size - 1) // page_size)
         inventory_text = discord.ui.TextDisplay(f'# Part Inventory · {page + 1}/{total_pages}\n\n' + '\n'.join(lines))
         previous = discord.ui.Button(label='Previous', style=discord.ButtonStyle.secondary, disabled=page <= 0)

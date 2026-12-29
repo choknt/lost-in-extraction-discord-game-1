@@ -9,6 +9,11 @@ RARITY_COLORS = {1: 0x9CA3AF, 2: 0x22C55E, 3: 0x3B82F6, 4: 0xA855F7, 5: 0xF97316
 KEY_PRICES = {'green': 500, 'purple': 1500, 'orange': 4000}
 KEY_LABELS = {'green': 'Common Key', 'purple': 'Epic Key', 'orange': 'Legendary Key'}
 KEY_RARITIES = {'green': 1, 'purple': 4, 'orange': 5}
+KEY_LOOT_DESCRIPTIONS = {
+    'green': 'Common–Rare loot pool',
+    'purple': 'Uncommon–Epic loot pool',
+    'orange': 'Rare–Legendary loot pool',
+}
 
 class GameService:
     def __init__(self, db: Client, cloudinary_url, drop_every: int = 20):
