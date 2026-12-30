@@ -212,54 +212,73 @@ class CollectionView(discord.ui.LayoutView):
 
 
 class InventoryView(discord.ui.LayoutView):
-    def __init__(self, rows: list[dict], progress: dict):
+    def __init__(self, rows: list[dict], progress: dict, page: int = 0):
         super().__init__(timeout=300)
         self.rows = sorted(rows, key=lambda row: (row['weapon_parts']['rarity'], row['weapon_parts']['weapons']['name'], row['weapon_parts']['name']))
         self.progress = progress
-        lines = []
-        current_rarity = None
-        current_weapon = None
-        weapon_count = 0
+        self.page = page
+        weapon_groups = []
+        current_group = None
         for row in self.rows:
             part = row['weapon_parts']
-            rarity = part['rarity']
-            weapon_name = part['weapons']['name']
-            if rarity != current_rarity:
+            weapon_key = (part['rarity'], part['weapon_id'])
+            if not current_group or current_group['key'] != weapon_key:
+                progress_value = progress.get(part.get('weapon_id'), (0, 0))
+                current_group = {
+                    'key': weapon_key,
+                    'rarity': part['rarity'],
+                    'name': part['weapons']['name'],
+                    'progress': progress_value,
+                    'parts': [],
+                }
+                weapon_groups.append(current_group)
+            current_group['parts'].append(f'• {part["part_type"].title()} ×{row["quantity"]}')
+
+        pages = []
+        current_page = []
+        current_rarity = None
+        for group in weapon_groups:
+            starts_new_rarity = current_rarity is not None and group['rarity'] != current_rarity
+            if current_page and (starts_new_rarity or len(current_page) >= 5):
+                pages.append(current_page)
+                current_page = []
+            current_page.append(group)
+            current_rarity = group['rarity']
+        if current_page:
+            pages.append(current_page)
+        pages = pages or [[]]
+        selected = pages[min(page, len(pages) - 1)]
+
+        lines = []
+        selected_rarity = None
+        for group in selected:
+            if group['rarity'] != selected_rarity:
                 if lines:
                     lines.append('')
-                current_rarity = rarity
-                current_weapon = None
-                lines.append(f'**{RARITY_NAMES[rarity].upper()}**')
-            progress_value = progress.get(part.get('weapon_id'), (0, 0))
-            if weapon_name != current_weapon:
-                if current_weapon is not None:
-                    lines.append('')
-                current_weapon = weapon_name
-                weapon_count += 1
-                lines.append(f'**{weapon_name}** — {progress_value[0]}/{progress_value[1]} parts')
-            lines.append(f'• {part["part_type"].title()} ×{row["quantity"]}')
-        body = '\n'.join(lines)
-        blocks = []
-        current_block = ''
-        for line in body.splitlines():
-            candidate = f'{current_block}\n{line}'.strip()
-            if current_block and len(candidate) > 3500:
-                blocks.append(current_block)
-                current_block = line
-            else:
-                current_block = candidate
-        if current_block:
-            blocks.append(current_block)
-        text_items = [
-            discord.ui.TextDisplay(
-                f'# Part Inventory · {weapon_count} weapons\n\n{block}' if index == 0 else block
-            )
-            for index, block in enumerate(blocks or ['No parts found.'])
-        ]
+                selected_rarity = group['rarity']
+                lines.append(f'**{RARITY_NAMES[group["rarity"]].upper()}**')
+            lines.append(f'**{group["name"]}** — {group["progress"][0]}/{group["progress"][1]} parts')
+            lines.extend(group['parts'])
+            lines.append('')
+        inventory_text = discord.ui.TextDisplay(
+            f'# Part Inventory · {len(weapon_groups)} weapons · Page {page + 1}/{len(pages)}\n\n'
+            + '\n'.join(lines).rstrip()
+        )
+        previous = discord.ui.Button(label='Previous', style=discord.ButtonStyle.secondary, disabled=page <= 0)
+        next_button = discord.ui.Button(label='Next', style=discord.ButtonStyle.primary, disabled=page >= len(pages) - 1)
+        previous.callback = self.previous
+        next_button.callback = self.next
         self.add_item(discord.ui.Container(
-            *text_items,
+            inventory_text,
+            button_row(previous, next_button),
             accent_color=0x22C55E,
         ))
+
+    async def previous(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=InventoryView(self.rows, self.progress, self.page - 1))
+
+    async def next(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=InventoryView(self.rows, self.progress, self.page + 1))
 
 
 class SellView(discord.ui.LayoutView):
