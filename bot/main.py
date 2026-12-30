@@ -212,17 +212,15 @@ class CollectionView(discord.ui.LayoutView):
 
 
 class InventoryView(discord.ui.LayoutView):
-    def __init__(self, rows: list[dict], progress: dict, page: int = 0):
+    def __init__(self, rows: list[dict], progress: dict):
         super().__init__(timeout=300)
         self.rows = sorted(rows, key=lambda row: (row['weapon_parts']['rarity'], row['weapon_parts']['weapons']['name'], row['weapon_parts']['name']))
         self.progress = progress
-        self.page = page
-        page_size = 8
-        selected = self.rows[page * page_size:(page + 1) * page_size]
         lines = []
         current_rarity = None
         current_weapon = None
-        for row in selected:
+        weapon_count = 0
+        for row in self.rows:
             part = row['weapon_parts']
             rarity = part['rarity']
             weapon_name = part['weapons']['name']
@@ -237,25 +235,31 @@ class InventoryView(discord.ui.LayoutView):
                 if current_weapon is not None:
                     lines.append('')
                 current_weapon = weapon_name
+                weapon_count += 1
                 lines.append(f'**{weapon_name}** — {progress_value[0]}/{progress_value[1]} parts')
             lines.append(f'• {part["part_type"].title()} ×{row["quantity"]}')
-        total_pages = max(1, (len(self.rows) + page_size - 1) // page_size)
-        inventory_text = discord.ui.TextDisplay(f'# Part Inventory · {page + 1}/{total_pages}\n\n' + '\n'.join(lines))
-        previous = discord.ui.Button(label='Previous', style=discord.ButtonStyle.secondary, disabled=page <= 0)
-        next_button = discord.ui.Button(label='Next', style=discord.ButtonStyle.primary, disabled=page >= total_pages - 1)
-        previous.callback = self.previous
-        next_button.callback = self.next
+        body = '\n'.join(lines)
+        blocks = []
+        current_block = ''
+        for line in body.splitlines():
+            candidate = f'{current_block}\n{line}'.strip()
+            if current_block and len(candidate) > 3500:
+                blocks.append(current_block)
+                current_block = line
+            else:
+                current_block = candidate
+        if current_block:
+            blocks.append(current_block)
+        text_items = [
+            discord.ui.TextDisplay(
+                f'# Part Inventory · {weapon_count} weapons\n\n{block}' if index == 0 else block
+            )
+            for index, block in enumerate(blocks or ['No parts found.'])
+        ]
         self.add_item(discord.ui.Container(
-            inventory_text,
-            button_row(previous, next_button),
+            *text_items,
             accent_color=0x22C55E,
         ))
-
-    async def previous(self, interaction: discord.Interaction):
-        await interaction.response.edit_message(view=InventoryView(self.rows, self.progress, self.page - 1))
-
-    async def next(self, interaction: discord.Interaction):
-        await interaction.response.edit_message(view=InventoryView(self.rows, self.progress, self.page + 1))
 
 
 class SellView(discord.ui.LayoutView):
@@ -630,7 +634,7 @@ async def help_command(interaction: discord.Interaction):
         'Send messages in the community to progress toward a random weapon-part drop. Duplicate parts are kept and can be sold.\n\n'
         '**Player commands**\n'
         '`/profile` · View credits, level, XP, keys, and progress.\n'
-        '`/inventory` · View collected parts with Previous/Next buttons.\n'
+        '`/inventory` · View all collected parts grouped by weapon in one page.\n'
         '`/collection` · View every weapon grouped by rarity with Previous/Next buttons.\n'
         '`/leaderboard` · See the community rankings.\n'
         '`/daily` · Claim one daily reward.\n'
