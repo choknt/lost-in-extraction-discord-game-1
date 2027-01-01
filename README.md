@@ -12,7 +12,7 @@ The bot counts every message sent by a human member, including short messages an
 - `/inventory` — View collected weapon parts grouped by rarity with Previous/Next buttons.
 - `/collection` — View every weapon grouped by rarity with Previous/Next buttons.
 - `/assemble` — Register every weapon for which all six unique parts have been collected.
-- `/leaderboard [kind] [page]` — Rank players by drops, messages, credits, or collection XP.
+- `/leaderboard [kind] [page]` — Rank players by drops, messages, credits, or unique collected parts.
 - `/help` — View the player guide and available commands.
 - `/daily` — Claim a daily Credits, key, and XP reward.
 - `/shop` — Select a key and use quantity buttons: +1, +10, +100, or +1,000.
@@ -36,7 +36,7 @@ The current game administrator is Discord user ID `770227564442026024`. After de
 1. Create a Discord Application and Bot, then enable **Message Content Intent**.
 2. Copy `.env.example` to `.env`.
 3. Set the Discord token, Supabase URL, Supabase **service-role key**, Cloudinary cloud name, `DROP_EVERY_MESSAGES`, and `DISCORD_ADMIN_USER_ID`. The service-role key must stay server-side and must never be committed or exposed to users.
-4. Apply `db/001_initial_schema.sql`, `db/002_seed_weapons.sql`, `db/004_configurable_drop_and_production_security.sql`, `db/005_rewards_settings_transactions.sql`, `db/006_assembled_weapons_batch_open.sql`, and `db/007_rpg7_legendary.sql` to Supabase, or use the already provisioned project. Do not apply the old permissive `db/003_bot_mvp_policies.sql` in production.
+4. Apply migrations in order: `db/001_initial_schema.sql`, `db/002_seed_weapons.sql`, `db/004_configurable_drop_and_production_security.sql`, `db/005_rewards_settings_transactions.sql`, `db/006_assembled_weapons_batch_open.sql`, `db/007_rpg7_legendary.sql`, `db/008_grant_assembled_weapons_service_role.sql`, `db/009_mixed_key_loot_pools.sql`, and `db/010_preserve_original_part.sql`, followed by `db/011_atomic_rewards_and_collection_leaderboard.sql`. The already provisioned project has these migrations applied. Do not apply the old permissive `db/003_bot_mvp_policies.sql` in production.
 5. Run `python scripts/seed_weapons.py` to seed 35 weapons and six parts per weapon.
 6. Install dependencies with `pip install -r requirements.txt`.
 7. Start the bot with `python -m bot`.

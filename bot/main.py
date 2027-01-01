@@ -130,26 +130,26 @@ class PurchaseView(OwnedView):
 
     async def purchase(self, interaction: discord.Interaction):
         quantity = int(interaction.data['custom_id'].split(':')[1])
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
         try:
-            total = game.buy_key(self.profile, self.color, quantity)
-            keys = game.keys(self.profile['id'])[self.color]
-            balance = game.profile_balance(self.profile['id'])
+            total = await run_db(game.buy_key, self.profile, self.color, quantity)
+            keys = (await run_db(game.keys, self.profile['id']))[self.color]
+            balance = await run_db(game.profile_balance, self.profile['id'])
             message = (f'# Purchase Complete\n\nBought **{KEY_LABELS[self.color]} ×{quantity:,}**.\n'
                        f'Spent **{total:,} Credits**.\n**Keys owned:** {keys:,}\n**Credits remaining:** {balance:,}')
         except Exception as ex:
             message = f'Purchase failed: {ex}'
-        await interaction.followup.edit_message(interaction.message.id, view=PurchaseView({**self.profile, 'credits': game.profile_balance(self.profile['id'])}, self.color, message))
+        await interaction.followup.edit_message(interaction.message.id, view=PurchaseView({**self.profile, 'credits': (await run_db(game.profile_balance, self.profile['id']))}, self.color, message))
 
     async def back(self, interaction: discord.Interaction):
         await interaction.response.edit_message(view=ShopView(self.profile))
 
 
 class OpenKeyView(OwnedView):
-    def __init__(self, profile: dict):
+    def __init__(self, profile: dict, keys: dict | None = None):
         super().__init__(owner_id=int(profile['discord_user_id']))
         self.profile = profile
-        keys = game.keys(profile['id'])
+        keys = keys or {'green': 0, 'purple': 0, 'orange': 0}
         content = '# Open Keys\n\n**Select a key type:**\n\n' + '\n'.join(
             f'**{KEY_LABELS[color]}** — {keys[color]:,} available' for color in KEY_RARITIES
         )
@@ -165,15 +165,17 @@ class OpenKeyView(OwnedView):
         ))
 
     async def select_key(self, interaction: discord.Interaction):
-        await interaction.response.edit_message(view=OpenQuantityView(self.profile, interaction.data['values'][0]))
+        color = interaction.data['values'][0]
+        keys = await run_db(game.keys, self.profile['id'])
+        await interaction.response.edit_message(view=OpenQuantityView(self.profile, color, keys[color]))
 
 
 class OpenQuantityView(OwnedView):
-    def __init__(self, profile: dict, color: str):
+    def __init__(self, profile: dict, color: str, available: int):
         super().__init__(owner_id=int(profile['discord_user_id']))
         self.profile = profile
         self.color = color
-        available = game.keys(profile['id'])[color]
+        available = available
         content = (f'# Open {KEY_LABELS[color]}\n\n**Available:** {available:,}\n'
                    f'**Loot pool:** {KEY_LOOT_DESCRIPTIONS[color]}\n\nChoose how many boxes to open:')
         buttons = []
@@ -193,9 +195,9 @@ class OpenQuantityView(OwnedView):
 
     async def open_boxes(self, interaction: discord.Interaction):
         quantity = int(interaction.data['custom_id'].split(':')[1])
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
         try:
-            _, rewards = game.open_keys_batch(self.profile, self.color, quantity)
+            _, rewards = await run_db(game.open_keys_batch, self.profile, self.color, quantity)
             lines = [f'• **{row["weapons"]["name"]} — {row["name"]}** ×{row["quantity_opened"]}' for row in rewards]
             hidden = max(0, len(lines) - 30)
             lines = lines[:30]
@@ -211,7 +213,8 @@ class OpenQuantityView(OwnedView):
         await interaction.followup.edit_message(interaction.message.id, view=view)
 
     async def back(self, interaction: discord.Interaction):
-        await interaction.response.edit_message(view=OpenKeyView(self.profile))
+        keys = await run_db(game.keys, self.profile['id'])
+        await interaction.response.edit_message(view=OpenKeyView(self.profile, keys))
 
 
 class CollectionView(discord.ui.LayoutView):
@@ -380,9 +383,9 @@ class SellQuantityView(OwnedView):
 
     async def sell_part(self, interaction: discord.Interaction):
         quantity = int(interaction.data['custom_id'].split(':')[1])
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
         try:
-            value, name = game.sell(self.profile, self.row['part_id'], quantity)
+            value, name = await run_db(game.sell, self.profile, self.row['part_id'], quantity)
             message = f'# Sale Complete\n\nSold **{name} ×{quantity:,}**.\nReceived **{value:,} Credits**.'
         except Exception as ex:
             message = f'# Sale Failed\n\n{ex}'
@@ -558,7 +561,7 @@ async def game_settings(interaction: discord.Interaction):
     if not interaction.guild:
         return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
     await interaction.response.defer(ephemeral=True)
-    values = game.guild_settings(str(interaction.guild.id))
+    values = await run_db(game.guild_settings, str(interaction.guild.id))
     channel = f'<#{values["drop_channel_id"]}>' if values.get('drop_channel_id') else 'Not configured'
     await interaction.followup.send(
         f'**Drops:** {"Enabled" if values.get("enabled", True) else "Disabled"}\n'
@@ -572,7 +575,8 @@ def admin_only(interaction: discord.Interaction) -> bool:
 
 
 async def admin_target_profile(interaction: discord.Interaction, user: discord.Member | discord.User):
-    return game.ensure_profile(
+    return await run_db(
+        game.ensure_profile,
         str(interaction.guild.id),
         str(user.id),
         user.display_name,
@@ -587,7 +591,7 @@ async def admin_add_credits(interaction: discord.Interaction, user: discord.Memb
         return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
     await interaction.response.defer(ephemeral=True)
     profile = await admin_target_profile(interaction, user)
-    balance = game.admin_add_credits(profile, amount)
+    balance = await run_db(game.admin_add_credits, profile, amount)
     await interaction.followup.send(
         f'Added **{amount:,} Credits** to {user.mention}. New balance: **{balance:,} Credits**.',
         ephemeral=True,
@@ -606,7 +610,7 @@ async def admin_give_key(interaction: discord.Interaction, user: discord.Member,
         return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
     await interaction.response.defer(ephemeral=True)
     profile = await admin_target_profile(interaction, user)
-    new_quantity = game.admin_give_key(profile, color.value, quantity)
+    new_quantity = await run_db(game.admin_give_key, profile, color.value, quantity)
     await interaction.followup.send(
         f'Gave **{color.name} ×{quantity}** to {user.mention}. New total: **{new_quantity}**.',
         ephemeral=True,
@@ -617,7 +621,7 @@ async def admin_part_autocomplete(interaction: discord.Interaction, current: str
     if not admin_only(interaction):
         return []
     choices = []
-    for row in game.all_parts(current)[:25]:
+    for row in (await run_db(game.all_parts, current))[:25]:
         weapon = row.get('weapons') or {}
         label = f'{weapon.get("name", "Unknown")} — {row["name"]} ({RARITY_NAMES.get(row["rarity"], "Unknown")})'
         choices.append(app_commands.Choice(name=label[:100], value=row['id']))
@@ -633,7 +637,7 @@ async def admin_give_part(interaction: discord.Interaction, user: discord.Member
     await interaction.response.defer(ephemeral=True)
     profile = await admin_target_profile(interaction, user)
     try:
-        part, new_quantity = game.admin_give_part(profile, part_id, quantity)
+        part, new_quantity = await run_db(game.admin_give_part, profile, part_id, quantity)
     except ValueError as ex:
         return await interaction.followup.send(str(ex), ephemeral=True)
     await interaction.followup.send(
@@ -651,7 +655,7 @@ async def admin_reset_player(interaction: discord.Interaction, user: discord.Mem
         return await interaction.response.send_message('This deletes the player inventory, keys, credits progress, and message progress. Run the command again with `confirm: True`.', ephemeral=True)
     await interaction.response.defer(ephemeral=True)
     profile = await admin_target_profile(interaction, user)
-    game.admin_reset_player(profile)
+    await run_db(game.admin_reset_player, profile)
     await interaction.followup.send(f'Reset game progress for {user.mention}. Starting credits restored to 500.', ephemeral=True)
 
 
@@ -662,7 +666,7 @@ async def admin_view_player(interaction: discord.Interaction, user: discord.Memb
         return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
     await interaction.response.defer(ephemeral=True)
     profile = await admin_target_profile(interaction, user)
-    summary = game.admin_player_summary(profile)
+    summary = await run_db(game.admin_player_summary, profile)
     keys = summary['keys']
     content = (
         f'# Admin Player View: {summary["display_name"]}\n\n'
@@ -685,8 +689,8 @@ async def profile(interaction: discord.Interaction, user: discord.Member | None 
         return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
     await interaction.response.defer()
     p = await profile_for(interaction, user)
-    stats = game.profile_stats(p)
-    assembled = game.sync_assembled_weapons(p['id'])
+    stats = await run_db(game.profile_stats, p)
+    assembled = await run_db(game.sync_assembled_weapons, p['id'])
     await interaction.followup.send(view=ProfileView(p, stats, assembled))
 
 
@@ -694,13 +698,13 @@ async def profile(interaction: discord.Interaction, user: discord.Member | None 
 async def inventory(interaction: discord.Interaction):
     await interaction.response.defer()
     p = await profile_for(interaction)
-    rows = game.inventory(p['id'])
+    rows = await run_db(game.inventory, p['id'])
     if not rows:
         return await interaction.followup.send(
             f'Your inventory is empty. Send {settings.drop_every_messages} messages to receive your first drop.',
             ephemeral=True,
         )
-    progress = game.inventory_progress(p['id'], rows)
+    progress = await run_db(game.inventory_progress, p['id'], rows)
     await interaction.followup.send(view=InventoryView(rows, progress))
 
 
@@ -730,7 +734,7 @@ async def help_command(interaction: discord.Interaction):
 async def collection(interaction: discord.Interaction):
     await interaction.response.defer()
     p = await profile_for(interaction)
-    rows = game.collection(p['id'])
+    rows = await run_db(game.collection, p['id'])
     await interaction.followup.send(view=CollectionView(rows))
 
 
@@ -740,17 +744,17 @@ async def collection(interaction: discord.Interaction):
     app_commands.Choice(name='Drops', value='drops'),
     app_commands.Choice(name='Messages', value='messages'),
     app_commands.Choice(name='Credits', value='credits'),
-    app_commands.Choice(name='Collection XP', value='collection'),
+    app_commands.Choice(name='Unique Collected Parts', value='collection'),
 ])
 async def leaderboard(interaction: discord.Interaction, kind: app_commands.Choice[str] = None, page: app_commands.Range[int, 1, 10] = 1):
     if not interaction.guild:
         return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
     await interaction.response.defer()
     category = kind.value if kind else 'drops'
-    rows = game.leaderboard(str(interaction.guild.id), category, limit=10, offset=(page - 1) * 10)
+    rows = await run_db(game.leaderboard, str(interaction.guild.id), category, limit=10, offset=(page - 1) * 10)
     if not rows:
         return await interaction.followup.send('There are no ranked players yet.', ephemeral=True)
-    labels = {'drops': 'Drops', 'messages': 'Messages', 'credits': 'Credits', 'collection': 'Collection XP'}
+    labels = {'drops': 'Drops', 'messages': 'Messages', 'credits': 'Credits', 'collection': 'Unique Collected Parts'}
     lines = [f'**{index}.** {row["display_name"]} — **{row["_score"]:,}** {labels[category]}' for index, row in enumerate(rows, start=((page - 1) * 10) + 1)]
     await interaction.followup.send(view=v2_view(f'# Leaderboard · {labels[category]} · Page {page}\n\n' + '\n'.join(lines), color=0xF59E0B))
 
@@ -760,12 +764,12 @@ async def daily(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     p = await profile_for(interaction)
     try:
-        reward = game.daily_reward(p['id'])
+        reward = await run_db(game.daily_reward, p['id'])
     except Exception as ex:
         if 'already claimed' in str(ex).lower():
             return await interaction.followup.send('You have already claimed today\'s reward. Come back tomorrow.', ephemeral=True)
         raise
-    game.level_reward(p['id'])
+    await run_db(game.level_reward, p['id'])
     await interaction.followup.send(
         f'**Daily reward claimed!** Day streak: **{reward["daily_streak"]}**\n'
         f'Received **{reward["credits_reward"]:,} Credits**, **{KEY_LABELS[reward["key_color"]]} ×{reward["key_amount"]}**, and **{reward["xp_reward"]} XP**.',
@@ -777,7 +781,7 @@ async def daily(interaction: discord.Interaction):
 async def shop(interaction: discord.Interaction):
     if not interaction.guild:
         return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
-    await interaction.response.defer()
+    await interaction.response.defer(ephemeral=True)
     profile = await profile_for(interaction)
     await interaction.followup.send(view=ShopView(profile), ephemeral=True)
 
@@ -790,12 +794,14 @@ async def shop(interaction: discord.Interaction):
     app_commands.Choice(name='Legendary Key (Orange)', value='orange'),
 ])
 async def buy(interaction: discord.Interaction, color: app_commands.Choice[str], quantity: app_commands.Range[int, 1, 1000] = 1):
-    await interaction.response.defer()
+    if not interaction.guild:
+        return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
     p = await profile_for(interaction)
     try:
-        total = game.buy_key(p, color.value, quantity)
-        balance = game.profile_balance(p['id'])
-        keys = game.keys(p['id'])[color.value]
+        total = await run_db(game.buy_key, p, color.value, quantity)
+        balance = await run_db(game.profile_balance, p['id'])
+        keys = (await run_db(game.keys, p['id']))[color.value]
     except Exception as ex:
         return await interaction.followup.send(str(ex), ephemeral=True)
     content = f'# Purchase Complete\n\nBought **{KEY_LABELS[color.value]} ×{quantity:,}**.\nSpent **{total:,} Credits**.\n**Keys owned:** {keys:,}\n**Credits remaining:** {balance:,}'
@@ -806,21 +812,23 @@ async def buy(interaction: discord.Interaction, color: app_commands.Choice[str],
 async def open_key(interaction: discord.Interaction):
     if not interaction.guild:
         return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
-    await interaction.response.defer()
+    await interaction.response.defer(ephemeral=True)
     p = await profile_for(interaction)
-    await interaction.followup.send(view=OpenKeyView(p), ephemeral=True)
+    keys = await run_db(game.keys, p['id'])
+    await interaction.followup.send(view=OpenKeyView(p, keys), ephemeral=True)
 
 
 async def part_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
     if not interaction.guild:
         return []
-    profile = game.ensure_profile(
+    profile = await run_db(
+        game.ensure_profile,
         str(interaction.guild.id),
         str(interaction.user.id),
         interaction.user.display_name,
         str(interaction.user.display_avatar.url),
     )
-    rows = game.inventory(profile['id'])
+    rows = await run_db(game.inventory, profile['id'])
     current_lower = current.lower().strip()
     choices = []
     for row in rows:
@@ -834,9 +842,11 @@ async def part_autocomplete(interaction: discord.Interaction, current: str) -> l
 
 @tree.command(name='sell', description='Sell a collected weapon part')
 async def sell(interaction: discord.Interaction):
-    await interaction.response.defer()
+    if not interaction.guild:
+        return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
     p = await profile_for(interaction)
-    rows = game.sellable_inventory(p['id'])
+    rows = await run_db(game.sellable_inventory, p['id'])
     if not rows:
         return await interaction.followup.send(view=v2_view('# Nothing to Sell\n\nYou have no duplicate weapon parts available for sale.', color=0xEF4444))
     await interaction.followup.send(view=SellView(p, rows), ephemeral=True)
@@ -846,7 +856,7 @@ async def sell(interaction: discord.Interaction):
 async def assemble(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     p = await profile_for(interaction)
-    assembled = game.sync_assembled_weapons(p['id'])
+    assembled = await run_db(game.sync_assembled_weapons, p['id'])
     if not assembled:
         return await interaction.followup.send('No weapon is ready to assemble yet. Collect all six unique parts of a weapon first.', ephemeral=True)
     await interaction.followup.send(f'You have **{len(assembled)} assembled weapon(s)**. Use `/profile` and press **Next** to view them with artwork.', ephemeral=True)

@@ -174,28 +174,36 @@ class GameService:
         }
 
     def choose_part(self, rarity: int | None = None):
-        if rarity is not None:
-            parts = self.db.table('weapon_parts').select('*, weapons(name,slug,rarity,image_url)').eq('rarity', rarity).execute().data
-            if parts:
-                return random.choice(parts)
         weights = [1] * 55 + [2] * 25 + [3] * 13 + [4] * 6 + [5] * 1
-        rarity = random.choice(weights)
-        parts = self.db.table('weapon_parts').select('*, weapons(name,slug,rarity,image_url)').eq('rarity', rarity).execute().data
+        requested_rarity = rarity if rarity is not None else random.choice(weights)
+        def parts_for(selected_rarity: int):
+            return (self.db.table('weapon_parts')
+                    .select('*, weapons(name,slug,rarity,image_url)')
+                    .eq('rarity', selected_rarity)
+                    .execute().data)
+
+        parts = parts_for(requested_rarity)
         if not parts:
-            parts = self.db.table('weapon_parts').select('*, weapons(name,slug,rarity,image_url)').execute().data
+            available_rows = self.db.table('weapon_parts').select('rarity').execute().data
+            available = sorted({int(row['rarity']) for row in available_rows})
+            if not available:
+                raise ValueError('No weapon parts are configured')
+            fallback = min(available, key=lambda value: (abs(value - requested_rarity), value > requested_rarity))
+            parts = parts_for(fallback)
+        if not parts:
+            raise ValueError('No weapon parts are configured')
         return random.choice(parts)
 
     def grant_part(self, profile: dict, part: dict):
-        current = self.db.table('player_parts').select('quantity').eq('player_id', profile['id']).eq('part_id', part['id']).execute().data
-        quantity = (current[0]['quantity'] if current else 0) + 1
-        self.db.table('player_parts').upsert({'player_id': profile['id'], 'part_id': part['id'], 'quantity': quantity}, on_conflict='player_id,part_id').execute()
-        new_experience = profile.get('experience', 0) + 10
-        self.db.table('player_profiles').update({'total_drops': profile.get('total_drops', 0) + 1, 'experience': new_experience}).eq('id', profile['id']).execute()
-        self.db.table('game_transactions').insert({'guild_id': profile['guild_id'], 'discord_user_id': profile['discord_user_id'], 'transaction_type': 'drop', 'item_slug': part['weapons']['slug'], 'quantity': 1, 'metadata': {'part_id': part['id'], 'part_type': part['part_type']}}).execute()
+        result = self.db.rpc('grant_part_transaction', {
+            'p_profile_id': profile['id'],
+            'p_part_id': part['id'],
+        }).execute().data
+        if not result:
+            raise ValueError('Unable to grant weapon part')
+        quantity = int(result[0]['new_part_quantity'])
         if quantity == 1:
             self.sync_assembled_weapons(profile['id'])
-        if new_experience >= 100:
-            self.level_reward(profile['id'])
         return quantity
 
     def inventory(self, profile_id: str):
@@ -285,9 +293,15 @@ class GameService:
         return [row for row in rows if int(row['quantity']) > 1]
 
     def leaderboard(self, guild_id: str, kind: str, limit: int = 10, offset: int = 0):
+        if kind == 'collection':
+            rows = self.db.rpc('collection_leaderboard', {
+                'p_guild_id': guild_id,
+                'p_limit': limit,
+                'p_offset': offset,
+            }).execute().data or []
+            return [{**row, '_score': int(row['unique_parts'])} for row in rows]
         fields = {
-            'messages': 'message_count', 'drops': 'total_drops',
-            'collection': 'experience', 'credits': 'credits',
+            'messages': 'message_count', 'drops': 'total_drops', 'credits': 'credits',
         }
         field = fields.get(kind, 'total_drops')
         rows = (self.db.table('player_profiles')
@@ -296,14 +310,7 @@ class GameService:
                 .order(field, desc=True)
                 .range(offset, offset + limit - 1)
                 .execute().data)
-        if kind == 'collection':
-            for row in rows:
-                stats = self.profile_stats({'id': row['id']})
-                row['_score'] = stats['unique_parts']
-            rows.sort(key=lambda row: row['_score'], reverse=True)
-        else:
-            rows = [{**row, '_score': row[field]} for row in rows]
-        return rows
+        return [{**row, '_score': row[field]} for row in rows]
 
     def daily_reward(self, profile_id: str):
         result = self.db.rpc('claim_daily_reward', {'p_profile_id': profile_id}).execute().data
@@ -355,7 +362,7 @@ class GameService:
         if not result:
             raise ValueError(f'Not enough {KEY_LABELS[color]}s')
         raw_rewards = result[0].get('rewards') or []
-        ids = [row['part_id'] for row in raw_rewards]
+        ids = list({row['part_id'] for row in raw_rewards})
         parts = self.db.table('weapon_parts').select('id,name,part_type,rarity,weapons(name,slug,image_url)').in_('id', ids).execute().data
         by_id = {row['id']: row for row in parts}
         counts = defaultdict(int)
@@ -363,6 +370,4 @@ class GameService:
             counts[row['part_id']] += 1
         rewards = [{**by_id[part_id], 'quantity_opened': count} for part_id, count in counts.items() if part_id in by_id]
         self.sync_assembled_weapons(profile['id'])
-        if profile.get('experience', 0) + quantity * 10 >= 100:
-            self.level_reward(profile['id'])
         return int(result[0]['new_key_quantity']), rewards
