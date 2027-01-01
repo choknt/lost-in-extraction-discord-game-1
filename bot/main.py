@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -22,6 +23,38 @@ intents.messages = True
 bot = discord.Client(intents=intents)
 tree = app_commands.CommandTree(bot)
 message_activity: dict[tuple[int, int], deque[float]] = defaultdict(deque)
+guild_settings_cache: dict[str, tuple[float, dict]] = {}
+GUILD_SETTINGS_CACHE_TTL = 60
+
+
+async def run_db(method, *args, **kwargs):
+    return await asyncio.to_thread(method, *args, **kwargs)
+
+
+async def cached_guild_settings(guild_id: str):
+    now = time.monotonic()
+    cached = guild_settings_cache.get(guild_id)
+    if cached and now - cached[0] < GUILD_SETTINGS_CACHE_TTL:
+        return cached[1]
+    values = await run_db(game.guild_settings, guild_id)
+    guild_settings_cache[guild_id] = (now, values)
+    return values
+
+
+def invalidate_guild_settings(guild_id: str):
+    guild_settings_cache.pop(guild_id, None)
+
+
+class OwnedView(discord.ui.LayoutView):
+    def __init__(self, *, owner_id: int, timeout: float = 300):
+        super().__init__(timeout=timeout)
+        self.owner_id = owner_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message('This menu belongs to another player.', ephemeral=True)
+            return False
+        return True
 
 
 def is_game_admin(interaction: discord.Interaction) -> bool:
@@ -48,9 +81,9 @@ def button_row(*buttons: discord.ui.Button) -> discord.ui.ActionRow:
     return discord.ui.ActionRow(*buttons)
 
 
-class ShopView(discord.ui.LayoutView):
+class ShopView(OwnedView):
     def __init__(self, profile: dict):
-        super().__init__(timeout=300)
+        super().__init__(owner_id=int(profile['discord_user_id']))
         self.profile = profile
         content = '# Shop\n\n**Select a key to purchase:**\n\n'
         content += '\n'.join(f'**{KEY_LABELS[color]}** — {KEY_PRICES[color]:,} Credits each' for color in KEY_PRICES)
@@ -70,9 +103,9 @@ class ShopView(discord.ui.LayoutView):
         await interaction.response.edit_message(view=PurchaseView(self.profile, interaction.data['values'][0]))
 
 
-class PurchaseView(discord.ui.LayoutView):
+class PurchaseView(OwnedView):
     def __init__(self, profile: dict, color: str, message: str | None = None):
-        super().__init__(timeout=300)
+        super().__init__(owner_id=int(profile['discord_user_id']))
         self.profile = profile
         self.color = color
         text = message or (
@@ -112,9 +145,9 @@ class PurchaseView(discord.ui.LayoutView):
         await interaction.response.edit_message(view=ShopView(self.profile))
 
 
-class OpenKeyView(discord.ui.LayoutView):
+class OpenKeyView(OwnedView):
     def __init__(self, profile: dict):
-        super().__init__(timeout=300)
+        super().__init__(owner_id=int(profile['discord_user_id']))
         self.profile = profile
         keys = game.keys(profile['id'])
         content = '# Open Keys\n\n**Select a key type:**\n\n' + '\n'.join(
@@ -135,9 +168,9 @@ class OpenKeyView(discord.ui.LayoutView):
         await interaction.response.edit_message(view=OpenQuantityView(self.profile, interaction.data['values'][0]))
 
 
-class OpenQuantityView(discord.ui.LayoutView):
+class OpenQuantityView(OwnedView):
     def __init__(self, profile: dict, color: str):
-        super().__init__(timeout=300)
+        super().__init__(owner_id=int(profile['discord_user_id']))
         self.profile = profile
         self.color = color
         available = game.keys(profile['id'])[color]
@@ -164,8 +197,14 @@ class OpenQuantityView(discord.ui.LayoutView):
         try:
             _, rewards = game.open_keys_batch(self.profile, self.color, quantity)
             lines = [f'• **{row["weapons"]["name"]} — {row["name"]}** ×{row["quantity_opened"]}' for row in rewards]
+            hidden = max(0, len(lines) - 30)
+            lines = lines[:30]
+            if hidden:
+                lines.append(f'…and {hidden} more reward types.')
             content = (f'# Boxes Opened\n\nOpened **{quantity:,} {KEY_LABELS[self.color]}**.\n\n'
                        + ('\n'.join(lines) if lines else 'No rewards were returned.'))
+            if len(content) > 3900:
+                content = content[:3860].rstrip() + '\n…\n[Output shortened to fit Discord limits.]'
             view = v2_view(content, color=RARITY_COLORS[KEY_RARITIES[self.color]])
         except Exception as ex:
             view = v2_view(f'# Unable to Open Boxes\n\n{ex}', color=0xEF4444)
@@ -281,19 +320,28 @@ class InventoryView(discord.ui.LayoutView):
         await interaction.response.edit_message(view=InventoryView(self.rows, self.progress, self.page + 1))
 
 
-class SellView(discord.ui.LayoutView):
-    def __init__(self, profile: dict, rows: list[dict]):
-        super().__init__(timeout=300)
+class SellView(OwnedView):
+    def __init__(self, profile: dict, rows: list[dict], page: int = 0):
+        super().__init__(owner_id=int(profile['discord_user_id']))
         self.profile = profile
         self.rows = rows
+        self.page = page
+        page_size = 25
+        total_pages = max(1, (len(rows) + page_size - 1) // page_size)
+        selected = rows[page * page_size:(page + 1) * page_size]
         content = '# Sell Duplicate Parts\n\nOnly duplicate copies are sellable. Your original collection copy is kept.\n\n'
-        content += '\n\n'.join(f'**{row["weapon_parts"]["weapons"]["name"]} — {row["weapon_parts"]["name"]}** · Sellable: {row["quantity"] - 1}' for row in rows)
-        options = [discord.SelectOption(label=f'{row["weapon_parts"]["weapons"]["name"]} — {row["weapon_parts"]["name"]}', value=row['part_id'], description=f'{row["quantity"] - 1} duplicate copies') for row in rows[:25]]
+        content += '\n'.join(f'**{row["weapon_parts"]["weapons"]["name"]} — {row["weapon_parts"]["name"]}** · Sellable: {row["quantity"] - 1}' for row in selected)
+        options = [discord.SelectOption(label=f'{row["weapon_parts"]["weapons"]["name"]} — {row["weapon_parts"]["name"]}', value=row['part_id'], description=f'{row["quantity"] - 1} duplicate copies') for row in selected]
         select = discord.ui.Select(placeholder='Make a selection', options=options)
         select.callback = self.select_part
+        previous = discord.ui.Button(label='Previous', style=discord.ButtonStyle.secondary, disabled=page <= 0)
+        next_button = discord.ui.Button(label='Next', style=discord.ButtonStyle.primary, disabled=page >= total_pages - 1)
+        previous.callback = self.previous
+        next_button.callback = self.next
         self.add_item(discord.ui.Container(
-            discord.ui.TextDisplay(content),
+            discord.ui.TextDisplay(f'{content}\n\nPage {page + 1}/{total_pages}'),
             discord.ui.ActionRow(select),
+            button_row(previous, next_button),
             accent_color=0xEF4444,
         ))
 
@@ -302,10 +350,16 @@ class SellView(discord.ui.LayoutView):
         row = next(row for row in self.rows if row['part_id'] == part_id)
         await interaction.response.edit_message(view=SellQuantityView(self.profile, row))
 
+    async def previous(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=SellView(self.profile, self.rows, self.page - 1))
 
-class SellQuantityView(discord.ui.LayoutView):
+    async def next(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=SellView(self.profile, self.rows, self.page + 1))
+
+
+class SellQuantityView(OwnedView):
     def __init__(self, profile: dict, row: dict):
-        super().__init__(timeout=300)
+        super().__init__(owner_id=int(profile['discord_user_id']))
         self.profile = profile
         self.row = row
         part = row['weapon_parts']
@@ -372,7 +426,7 @@ class ProfileView(discord.ui.LayoutView):
 async def profile_for(interaction: discord.Interaction, user: discord.Member | discord.User | None = None):
     target = user or interaction.user
     avatar = str(target.display_avatar.url) if target.display_avatar else None
-    return game.ensure_profile(str(interaction.guild_id), str(target.id), target.display_name, avatar)
+    return await run_db(game.ensure_profile, str(interaction.guild_id), str(target.id), target.display_name, avatar)
 
 
 @bot.event
@@ -417,22 +471,23 @@ async def on_message(message: discord.Message):
     if len(activity) == 100:
         logging.warning('High message activity detected: guild=%s user=%s messages_last_60s=%s', message.guild.id, message.author.id, len(activity))
 
-    guild_settings = game.guild_settings(str(message.guild.id))
+    guild_settings = await cached_guild_settings(str(message.guild.id))
     if not guild_settings.get('enabled', True):
         return
-    profile = game.ensure_profile(
+    profile = await run_db(
+        game.ensure_profile,
         str(message.guild.id),
         str(message.author.id),
         message.author.display_name,
         str(message.author.display_avatar.url),
     )
     drop_every = int(guild_settings.get('messages_per_drop') or settings.drop_every_messages)
-    _, reached = game.count_message(profile['id'], drop_every)
+    _, reached = await run_db(game.count_message, profile['id'], drop_every)
     if not reached:
         return
 
-    part = game.choose_part()
-    quantity = game.grant_part(profile, part)
+    part = await run_db(game.choose_part)
+    quantity = await run_db(game.grant_part, profile, part)
     drop_channel_id = guild_settings.get('drop_channel_id')
     if not drop_channel_id:
         logging.warning('No drop channel configured for guild %s; drop was saved but not announced', message.guild.id)
@@ -444,7 +499,7 @@ async def on_message(message: discord.Message):
         return
 
     weapon = part['weapons']
-    owned_parts, total_parts = game.collection_progress(profile['id'], part['weapon_id'])
+    owned_parts, total_parts = await run_db(game.collection_progress, profile['id'], part['weapon_id'])
     content = (
         '# Weapon Part Drop!\n'
         f'**{weapon["name"]} — {part["name"]}**\n\n'
@@ -468,7 +523,8 @@ async def set_drop_channel(interaction: discord.Interaction, channel: discord.Te
         return await interaction.response.send_message('Only the configured game administrator can use this command.', ephemeral=True)
     if not interaction.guild:
         return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
-    game.set_drop_channel(str(interaction.guild.id), str(channel.id))
+    await run_db(game.set_drop_channel, str(interaction.guild.id), str(channel.id))
+    invalidate_guild_settings(str(interaction.guild.id))
     await interaction.response.send_message(
         f'Weapon drops will now be announced in {channel.mention}.',
         ephemeral=True,
@@ -481,7 +537,8 @@ async def set_drop_rate(interaction: discord.Interaction, messages: app_commands
     if not admin_only(interaction):
         return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
     await interaction.response.defer(ephemeral=True)
-    game.set_drop_rate(str(interaction.guild.id), messages)
+    await run_db(game.set_drop_rate, str(interaction.guild.id), messages)
+    invalidate_guild_settings(str(interaction.guild.id))
     await interaction.followup.send(f'Drop rate updated: one drop every **{messages} messages**.', ephemeral=True)
 
 
@@ -491,7 +548,8 @@ async def set_drops_enabled(interaction: discord.Interaction, enabled: bool):
     if not admin_only(interaction):
         return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
     await interaction.response.defer(ephemeral=True)
-    game.set_enabled(str(interaction.guild.id), enabled)
+    await run_db(game.set_enabled, str(interaction.guild.id), enabled)
+    invalidate_guild_settings(str(interaction.guild.id))
     await interaction.followup.send(f'Drops are now **{"enabled" if enabled else "disabled"}**.', ephemeral=True)
 
 
@@ -721,7 +779,7 @@ async def shop(interaction: discord.Interaction):
         return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
     await interaction.response.defer()
     profile = await profile_for(interaction)
-    await interaction.followup.send(view=ShopView(profile))
+    await interaction.followup.send(view=ShopView(profile), ephemeral=True)
 
 
 @tree.command(name='buy', description='Buy keys from the shop')
@@ -750,7 +808,7 @@ async def open_key(interaction: discord.Interaction):
         return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
     await interaction.response.defer()
     p = await profile_for(interaction)
-    await interaction.followup.send(view=OpenKeyView(p))
+    await interaction.followup.send(view=OpenKeyView(p), ephemeral=True)
 
 
 async def part_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
@@ -781,7 +839,7 @@ async def sell(interaction: discord.Interaction):
     rows = game.sellable_inventory(p['id'])
     if not rows:
         return await interaction.followup.send(view=v2_view('# Nothing to Sell\n\nYou have no duplicate weapon parts available for sale.', color=0xEF4444))
-    await interaction.followup.send(view=SellView(p, rows))
+    await interaction.followup.send(view=SellView(p, rows), ephemeral=True)
 
 
 @tree.command(name='assemble', description='Assemble every weapon for which you have all six parts')

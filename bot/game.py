@@ -56,15 +56,12 @@ class GameService:
         return (self.db.table('guild_settings').upsert({
             'guild_id': guild_id,
             'drop_channel_id': channel_id,
-            'messages_per_drop': self.drop_every,
-            'enabled': True,
         }, on_conflict='guild_id').execute().data)
 
     def set_drop_rate(self, guild_id: str, messages_per_drop: int):
         return (self.db.table('guild_settings').upsert({
             'guild_id': guild_id,
             'messages_per_drop': messages_per_drop,
-            'enabled': True,
         }, on_conflict='guild_id').execute().data)
 
     def set_enabled(self, guild_id: str, enabled: bool):
