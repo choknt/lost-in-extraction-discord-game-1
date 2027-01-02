@@ -19,7 +19,7 @@ The bot counts every message sent by a human member, including short messages an
 - `/buy <color> [quantity]` — Buy Common, Epic, or Legendary keys with Discord choices.
 - `/extraction` — Enter an extraction zone with an assembled weapon and search for future-use Loot.
 - `/loot` — View Loot collected from successful extraction runs.
-- `/market` — Use one Components V2 menu to buy from players, sell Loot to the system, create or cancel listings, and view trade history using Salvage Marks. System Sale pays 70% of the Marketplace floor; player listings are limited to 10 active listings and expire after 24 hours. Player-to-player sales charge the seller a 7% tax.
+- `/market` — Use one Components V2 menu to buy from players, sell Loot to the system, create or cancel listings, and view trade history using Salvage Marks. Buy from Players supports name search, rarity filters, price sorting, expiry sorting, pagination, and visible expiry time. System Sale pays 70% of the Marketplace floor; player listings are limited to 10 active listings and expire after 24 hours. Player-to-player sales charge the seller a 7% tax.
 - `/extraction-history` — View recent successful and failed extraction runs with pagination.
 - `/open-key` — Select a key and open 1, 5, 10, 100, or 1,000 boxes; rewards are listed together.
 - `/sell` — Select duplicate parts and choose a sale quantity with buttons.
@@ -32,6 +32,7 @@ The bot counts every message sent by a human member, including short messages an
 - `/admin-give-part <user> <part> <quantity>` — Give a weapon part using autocomplete. Game administrator only.
 - `/admin-reset-player <user> <confirm>` — Reset a player's parts, keys, credits, XP, and message progress. Requires `confirm: True`. Game administrator only.
 - `/admin-view-player <user>` — View a private player summary. Game administrator only.
+- `/admin-market-audit` — View current server-wide Salvage Marks, active listing value, trade volume, and collected seller tax without creating Ledger records. Game administrator only.
 
 The current game administrator is Discord user ID `770227564442026024`. After deployment, that user should run `/set-drop-channel #your-drop-channel` once in the target server. Messages continue to be counted across the server, but drops are announced only in the configured channel.
 

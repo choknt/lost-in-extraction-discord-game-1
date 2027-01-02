@@ -5,6 +5,7 @@ import os
 import threading
 import time
 from collections import defaultdict, deque
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import discord
@@ -40,6 +41,19 @@ def market_min_price(row: dict) -> int:
 
 def market_system_price(row: dict) -> int:
     return max(1, market_min_price(row) * 70 // 100)
+
+
+def market_expiry_label(value: str | None) -> str:
+    if not value:
+        return 'No expiry'
+    try:
+        expires = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        remaining = max(0, int((expires - datetime.now(timezone.utc)).total_seconds()))
+        hours, remainder = divmod(remaining, 3600)
+        minutes = remainder // 60
+        return f'{hours}h {minutes}m left' if hours else f'{minutes}m left'
+    except (TypeError, ValueError):
+        return 'Expiry unavailable'
 
 
 async def cached_guild_settings(guild_id: str):
@@ -95,7 +109,7 @@ class MarketView(OwnedView):
         ))
 
     async def buy(self, interaction: discord.Interaction):
-        listings = await run_db(game.market_listings, self.profile['guild_id'])
+        listings = await run_db(game.market_listings, self.profile['guild_id'], 1000, 0)
         await interaction.response.edit_message(view=MarketListingsView(self.profile, listings, page=0))
 
     async def sell_system(self, interaction: discord.Interaction):
@@ -223,16 +237,64 @@ class MarketLootView(OwnedView):
         await interaction.response.edit_message(view=MarketLootView(self.profile, self.rows, self.mode, self.page + 1))
 
 
+class MarketSearchModal(discord.ui.Modal):
+    def __init__(self, market_view):
+        super().__init__(title='Search Marketplace')
+        self.market_view = market_view
+        self.search = discord.ui.TextInput(
+            label='Loot name or slug',
+            placeholder='Example: Diamond',
+            default=market_view.search,
+            required=False,
+            max_length=80,
+        )
+        self.add_item(self.search)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        search = str(self.search.value or '').strip()
+        view = MarketListingsView(
+            self.market_view.profile,
+            self.market_view.source_rows,
+            search=search,
+            rarity=self.market_view.rarity,
+            sort=self.market_view.sort,
+        )
+        await interaction.response.send_message(view=view, ephemeral=True)
+
+
 class MarketListingsView(OwnedView):
-    def __init__(self, profile: dict, rows: list[dict], page: int = 0):
+    def __init__(self, profile: dict, rows: list[dict], page: int = 0, search: str = '', rarity: int | None = None, sort: str = 'newest'):
         super().__init__(owner_id=int(profile['discord_user_id']))
-        self.profile, self.rows, self.page = profile, rows, page
-        self.page_size = 25
-        self.has_next = len(rows) > self.page_size
-        visible_rows = rows[:self.page_size]
+        self.profile, self.source_rows = profile, rows
+        self.page_size, self.search, self.rarity, self.sort = 25, search, rarity, sort
+        filtered = []
+        for row in rows:
+            item = row.get('loot_items') or {}
+            name = f'{item.get("display_name", "")} {item.get("slug", "")}'.lower()
+            if self.search.lower() not in name:
+                continue
+            if self.rarity is not None and int(item.get('rarity', 1)) != self.rarity:
+                continue
+            filtered.append(row)
+        if sort == 'price':
+            filtered.sort(key=lambda row: int(row.get('price_per_unit') or 0))
+        elif sort == 'expiry':
+            filtered.sort(key=lambda row: row.get('expires_at') or '')
+        else:
+            filtered.sort(key=lambda row: row.get('created_at') or '', reverse=True)
+        self.rows = filtered
+        total_pages = max(1, (len(filtered) + self.page_size - 1) // self.page_size)
+        self.page = min(max(page, 0), total_pages - 1)
+        visible_rows = filtered[self.page * self.page_size:(self.page + 1) * self.page_size]
+        self.has_next = self.page < total_pages - 1
+        filter_text = self.search or 'All Loot'
+        rarity_text = RARITY_NAMES.get(self.rarity, 'All rarities') if self.rarity else 'All rarities'
+        sort_text = {'newest': 'Newest', 'price': 'Lowest price', 'expiry': 'Soonest expiry'}.get(sort, 'Newest')
         if not visible_rows:
-            text = '# Buy from Players\n\nThere are no active listings right now.'
-            self.add_item(discord.ui.Container(discord.ui.TextDisplay(text), button_row(self.back), accent_color=0xF59E0B))
+            text = f'# Buy from Players\n\nNo active listings match **{filter_text}** · {rarity_text}.'
+            self.add_item(discord.ui.Container(
+                discord.ui.TextDisplay(text), button_row(self.search_button, self.clear_button), button_row(self.back), accent_color=0xF59E0B,
+            ))
             return
         options = []
         for row in visible_rows:
@@ -241,17 +303,28 @@ class MarketListingsView(OwnedView):
             options.append(discord.SelectOption(
                 label=f'{item.get("display_name", "Loot")} · {int(row["price_per_unit"]):,} SM',
                 value=row['id'],
-                description=f'{row["remaining_quantity"]:,} available · {seller.get("display_name", "Player")}',
+                description=f'{row["remaining_quantity"]:,} available · {market_expiry_label(row.get("expires_at"))}'[:100],
             ))
-        select = discord.ui.Select(placeholder='Select a listing', options=options)
+        select = discord.ui.Select(placeholder='Select a listing to buy', options=options)
         select.callback = self.select
+        rarity_select = discord.ui.Select(placeholder=f'Filter rarity: {rarity_text}', options=[
+            discord.SelectOption(label='All rarities', value='all', default=self.rarity is None),
+            *[discord.SelectOption(label=name, value=str(value), default=self.rarity == value) for value, name in RARITY_NAMES.items()],
+        ])
+        rarity_select.callback = self.filter_rarity
         previous = discord.ui.Button(label='Previous', style=discord.ButtonStyle.secondary, disabled=self.page <= 0)
         next_button = discord.ui.Button(label='Next', style=discord.ButtonStyle.primary, disabled=not self.has_next)
         previous.callback = self.previous
         next_button.callback = self.next
         self.add_item(discord.ui.Container(
-            discord.ui.TextDisplay(f'# Buy from Players · Page {self.page + 1}\n\nSelect a listing to buy. **The seller pays a 7% marketplace tax.**'),
-            discord.ui.ActionRow(select), button_row(previous, next_button), button_row(self.back), accent_color=0xF59E0B,
+            discord.ui.TextDisplay(
+                f'# Buy from Players · Page {self.page + 1}/{total_pages}\n\n'
+                f'Filter: **{filter_text}** · **{rarity_text}** · Sort: **{sort_text}**\n'
+                'Select a listing to buy. **The seller pays a 7% marketplace tax.**'
+            ),
+            discord.ui.ActionRow(select), discord.ui.ActionRow(rarity_select),
+            button_row(self.search_button, self.price_button, self.expiry_button, self.clear_button),
+            button_row(previous, next_button), button_row(self.back), accent_color=0xF59E0B,
         ))
 
     @property
@@ -260,20 +333,59 @@ class MarketListingsView(OwnedView):
         button.callback = self.go_back
         return button
 
+    @property
+    def search_button(self):
+        button = discord.ui.Button(label='Search', style=discord.ButtonStyle.primary)
+        button.callback = self.search_listings
+        return button
+
+    @property
+    def price_button(self):
+        button = discord.ui.Button(label='Sort Price', style=discord.ButtonStyle.secondary)
+        button.callback = self.sort_price
+        return button
+
+    @property
+    def expiry_button(self):
+        button = discord.ui.Button(label='Sort Expiry', style=discord.ButtonStyle.secondary)
+        button.callback = self.sort_expiry
+        return button
+
+    @property
+    def clear_button(self):
+        button = discord.ui.Button(label='Clear Filters', style=discord.ButtonStyle.secondary, disabled=not (self.search or self.rarity or self.sort != 'newest'))
+        button.callback = self.clear_filters
+        return button
+
     async def go_back(self, interaction: discord.Interaction):
         await interaction.response.edit_message(view=MarketView(self.profile, await run_db(game.salvage_balance, self.profile['id'])))
+
+    async def search_listings(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(MarketSearchModal(self))
+
+    async def filter_rarity(self, interaction: discord.Interaction):
+        value = interaction.data['values'][0]
+        rarity = None if value == 'all' else int(value)
+        await interaction.response.edit_message(view=MarketListingsView(self.profile, self.source_rows, rarity=rarity, search=self.search, sort=self.sort))
+
+    async def sort_price(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=MarketListingsView(self.profile, self.source_rows, rarity=self.rarity, search=self.search, sort='price'))
+
+    async def sort_expiry(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=MarketListingsView(self.profile, self.source_rows, rarity=self.rarity, search=self.search, sort='expiry'))
+
+    async def clear_filters(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=MarketListingsView(self.profile, self.source_rows))
 
     async def select(self, interaction: discord.Interaction):
         listing = next(row for row in self.rows if row['id'] == interaction.data['values'][0])
         await interaction.response.send_modal(MarketBuyModal(self.profile, listing, self.page))
 
     async def previous(self, interaction: discord.Interaction):
-        rows = await run_db(game.market_listings, self.profile['guild_id'], 26, max(0, (self.page - 1) * 25))
-        await interaction.response.edit_message(view=MarketListingsView(self.profile, rows, self.page - 1))
+        await interaction.response.edit_message(view=MarketListingsView(self.profile, self.source_rows, self.page - 1, self.search, self.rarity, self.sort))
 
     async def next(self, interaction: discord.Interaction):
-        rows = await run_db(game.market_listings, self.profile['guild_id'], 26, (self.page + 1) * 25)
-        await interaction.response.edit_message(view=MarketListingsView(self.profile, rows, self.page + 1))
+        await interaction.response.edit_message(view=MarketListingsView(self.profile, self.source_rows, self.page + 1, self.search, self.rarity, self.sort))
 
 
 class MarketBuyModal(discord.ui.Modal):
@@ -302,7 +414,7 @@ class MarketBuyModal(discord.ui.Modal):
                         f'Your balance: **{int(result["buyer_balance"]):,}**')
                 color = 0x22C55E
             await interaction.followup.send(view=v2_view(text, color=color), ephemeral=True)
-            rows = await run_db(game.market_listings, self.profile['guild_id'])
+            rows = await run_db(game.market_listings, self.profile['guild_id'], 1000, 0)
             await interaction.followup.send(view=MarketListingsView(self.profile, rows, page=0), ephemeral=True)
         except Exception as ex:
             await interaction.followup.send(view=v2_view(f'# Marketplace Error\n\n{ex}', color=0xEF4444), ephemeral=True)
@@ -1129,6 +1241,28 @@ async def admin_view_player(interaction: discord.Interaction, user: discord.Memb
         f'**Experience:** {summary["experience"]:,}\n'
         f'**Parts:** {summary["unique_parts"]} unique / {summary["total_parts"]} total\n'
         f'**Keys:** Common {keys["green"]} · Epic {keys["purple"]} · Legendary {keys["orange"]}'
+    )
+    await interaction.followup.send(view=v2_view(content, color=0xEF4444), ephemeral=True)
+
+
+@tree.command(name='admin-market-audit', description='Admin: inspect Marketplace economy totals for this server')
+async def admin_market_audit(interaction: discord.Interaction):
+    if not admin_only(interaction):
+        return await interaction.response.send_message('This admin command is restricted to the configured game administrator.', ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+    audit = await run_db(game.marketplace_audit, str(interaction.guild.id))
+    content = (
+        '# Marketplace Economy Audit\n\n'
+        f'**Players:** {audit["players"]:,}\n'
+        f'**Salvage Marks held:** {audit["salvage_marks"]:,}\n\n'
+        f'**Active listings:** {audit["active_listings"]:,}\n'
+        f'**Loot listed:** {audit["listed_quantity"]:,}\n'
+        f'**Value of active listings:** {audit["listed_value"]:,} Salvage Marks\n\n'
+        f'**Completed player trades:** {audit["trades"]:,}\n'
+        f'**Gross sales:** {audit["gross_sales"]:,} Salvage Marks\n'
+        f'**Seller tax collected:** {audit["tax_collected"]:,} Salvage Marks\n'
+        f'**Seller net paid:** {audit["seller_net"]:,} Salvage Marks\n\n'
+        'This audit reads current Marketplace and profile totals only. It does not create Ledger records.'
     )
     await interaction.followup.send(view=v2_view(content, color=0xEF4444), ephemeral=True)
 

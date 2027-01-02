@@ -463,6 +463,46 @@ class GameService:
                 .or_(f'seller_id.eq.{profile_id},buyer_id.eq.{profile_id}')
                 .order('created_at', desc=True).limit(limit).execute().data)
 
+    def marketplace_audit(self, guild_id: str):
+        """Return compact Marketplace economy totals for the administrator."""
+        profiles = (self.db.table('player_profiles')
+                    .select('id,salvage_marks')
+                    .eq('guild_id', guild_id)
+                    .limit(10000)
+                    .execute().data or [])
+        profile_ids = [row['id'] for row in profiles]
+        if not profile_ids:
+            return {
+                'players': 0, 'salvage_marks': 0, 'active_listings': 0,
+                'listed_quantity': 0, 'listed_value': 0, 'trades': 0,
+                'gross_sales': 0, 'tax_collected': 0, 'seller_net': 0,
+            }
+
+        now = datetime.now(timezone.utc).isoformat()
+        listings = (self.db.table('marketplace_listings')
+                    .select('remaining_quantity,price_per_unit')
+                    .in_('seller_id', profile_ids)
+                    .eq('status', 'active')
+                    .gt('expires_at', now)
+                    .limit(10000)
+                    .execute().data or [])
+        trades = (self.db.table('marketplace_trades')
+                  .select('quantity,gross_total,tax,seller_net')
+                  .in_('seller_id', profile_ids)
+                  .limit(10000)
+                  .execute().data or [])
+        return {
+            'players': len(profile_ids),
+            'salvage_marks': sum(int(row.get('salvage_marks') or 0) for row in profiles),
+            'active_listings': len(listings),
+            'listed_quantity': sum(int(row.get('remaining_quantity') or 0) for row in listings),
+            'listed_value': sum(int(row.get('remaining_quantity') or 0) * int(row.get('price_per_unit') or 0) for row in listings),
+            'trades': len(trades),
+            'gross_sales': sum(int(row.get('gross_total') or 0) for row in trades),
+            'tax_collected': sum(int(row.get('tax') or 0) for row in trades),
+            'seller_net': sum(int(row.get('seller_net') or 0) for row in trades),
+        }
+
     def sell_loot_to_system(self, profile: dict, loot_id: str, quantity: int):
         result = self.db.rpc('sell_loot_to_system', {
             'p_profile_id': profile['id'], 'p_loot_id': loot_id, 'p_quantity': quantity,
