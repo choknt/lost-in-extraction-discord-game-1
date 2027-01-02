@@ -57,6 +57,99 @@ class OwnedView(discord.ui.LayoutView):
         return True
 
 
+class ExtractionView(OwnedView):
+    def __init__(self, profile: dict, zones: list[dict], weapons: list[dict],
+                 selected_zone: str | None = None, selected_weapon: str | None = None):
+        super().__init__(owner_id=int(profile['discord_user_id']))
+        self.profile = profile
+        self.zones = zones
+        self.weapons = weapons[:25]
+        self.selected_zone = selected_zone
+        self.selected_weapon = selected_weapon
+        zone_by_slug = {zone['slug']: zone for zone in zones}
+        selected = zone_by_slug.get(selected_zone)
+        zone_text = '# Extraction\n\nChoose an assembled weapon and an extraction zone.\n'
+        if selected:
+            zone_text += f'\n**Selected zone:** {selected["display_name"]} · {int(selected["entry_fee"]):,} Credits · {selected["success_percent"]}% success chance'
+        zone_text += '\n\n**Extraction zones:**\n' + '\n'.join(
+            f'• **{zone["display_name"]}** — {int(zone["entry_fee"]):,} Credits · {zone["success_percent"]}% success · '
+            f'{RARITY_NAMES[zone["min_rarity"]]}–{RARITY_NAMES[zone["max_rarity"]]} Loot'
+            for zone in zones
+        )
+        zone_select = discord.ui.Select(placeholder='Select an extraction zone', options=[
+            discord.SelectOption(
+                label=f'{zone["display_name"]} · {int(zone["entry_fee"]):,} Credits',
+                value=zone['slug'],
+                description=f'{zone["success_percent"]}% success · {zone["description"][:70]}',
+                default=zone['slug'] == selected_zone,
+            ) for zone in zones
+        ])
+        zone_select.callback = self.select_zone
+        weapon_select = discord.ui.Select(
+            placeholder='Select an assembled weapon',
+            options=[
+                discord.SelectOption(
+                    label=f'{row["weapons"]["name"]} ({RARITY_NAMES.get(row["weapons"]["rarity"], "Unknown")})',
+                    value=row['weapon_id'],
+                    description='Fully assembled weapon',
+                    default=row['weapon_id'] == selected_weapon,
+                ) for row in self.weapons
+            ],
+        )
+        weapon_select.callback = self.select_weapon
+        confirm = discord.ui.Button(
+            label='Start Extraction', style=discord.ButtonStyle.success,
+            disabled=not (selected_zone and selected_weapon),
+        )
+        confirm.callback = self.start_extraction
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay(zone_text),
+            discord.ui.ActionRow(zone_select),
+            discord.ui.ActionRow(weapon_select),
+            button_row(confirm),
+            accent_color=0xF97316,
+        ))
+
+    async def select_zone(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=ExtractionView(
+            self.profile, self.zones, self.weapons, interaction.data['values'][0], self.selected_weapon,
+        ))
+
+    async def select_weapon(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=ExtractionView(
+            self.profile, self.zones, self.weapons, self.selected_zone, interaction.data['values'][0],
+        ))
+
+    async def start_extraction(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            result = await run_db(game.run_extraction, self.profile, self.selected_weapon, self.selected_zone)
+            if result['success']:
+                content = (
+                    '# Extraction Successful\n\n'
+                    f'**Zone:** {result["zone_name"]}\n'
+                    f'**Weapon used:** {result["weapon_name"]}\n\n'
+                    f'**Loot found:** {result["loot_name"]} ×{result["loot_quantity"]}\n'
+                    f'**Loot rarity:** {RARITY_NAMES.get(result["loot_rarity"], "Unknown")}\n\n'
+                    f'**Entry fee:** {int(result["entry_fee"]):,} Credits\n'
+                    f'**Credits remaining:** {int(result["credits_remaining"]):,}'
+                )
+                view = v2_view(content, color=RARITY_COLORS.get(result['loot_rarity'], 0xF97316), image_url=result['loot_icon_url'])
+            else:
+                content = (
+                    '# Extraction Failed\n\n'
+                    f'You did not extract any Loot from **{result["zone_name"]}**.\n'
+                    f'**Weapon used:** {result["weapon_name"]}\n\n'
+                    f'**Entry fee lost:** {int(result["entry_fee"]):,} Credits\n'
+                    f'**Credits remaining:** {int(result["credits_remaining"]):,}\n\n'
+                    'Your assembled weapon was not lost.'
+                )
+                view = v2_view(content, color=0xEF4444)
+        except Exception as ex:
+            view = v2_view(f'# Unable to Start Extraction\n\n{ex}', color=0xEF4444)
+        await interaction.followup.edit_message(interaction.message.id, view=view)
+
+
 def is_game_admin(interaction: discord.Interaction) -> bool:
     return interaction.user.id == settings.discord_admin_user_id
 
@@ -721,6 +814,8 @@ async def help_command(interaction: discord.Interaction):
         '`/daily` · Claim one daily reward.\n'
         '`/shop` · Select a key and purchase quantity with buttons.\n'
         '`/buy` · Purchase a selected key quantity.\n'
+        '`/extraction` · Enter a zone with an assembled weapon and search for Loot.\n'
+        '`/loot` · View Loot collected from successful extraction runs.\n'
         '`/open-key` · Select a key and open 1, 5, 10, 100, or 1,000 boxes.\n'
         '`/sell` · Select duplicate parts and sell them with buttons.\n'
         '`/assemble` · Assemble every weapon with all six unique parts.\n\n'
@@ -806,6 +901,58 @@ async def buy(interaction: discord.Interaction, color: app_commands.Choice[str],
         return await interaction.followup.send(str(ex), ephemeral=True)
     content = f'# Purchase Complete\n\nBought **{KEY_LABELS[color.value]} ×{quantity:,}**.\nSpent **{total:,} Credits**.\n**Keys owned:** {keys:,}\n**Credits remaining:** {balance:,}'
     await interaction.followup.send(view=v2_view(content, color=0x22C55E))
+
+
+@tree.command(name='extraction', description='Enter an extraction zone with an assembled weapon')
+async def extraction(interaction: discord.Interaction):
+    if not interaction.guild:
+        return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+    profile = await profile_for(interaction)
+    zones = await run_db(game.extraction_zones)
+    weapons = await run_db(game.assembled_for_extraction, profile['id'])
+    if not weapons:
+        return await interaction.followup.send(
+            view=v2_view(
+                '# Extraction Unavailable\n\n'
+                'You need at least one fully assembled weapon before entering an extraction zone.\n'
+                'Collect all six unique parts of a weapon, then use `/assemble`.',
+                color=0xEF4444,
+            ),
+            ephemeral=True,
+        )
+    if not zones:
+        return await interaction.followup.send(
+            view=v2_view('# Extraction Unavailable\n\nNo extraction zones are configured yet.', color=0xEF4444),
+            ephemeral=True,
+        )
+    await interaction.followup.send(view=ExtractionView(profile, zones, weapons), ephemeral=True)
+
+
+@tree.command(name='loot', description='View Loot collected from extraction runs')
+async def loot(interaction: discord.Interaction):
+    if not interaction.guild:
+        return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+    profile = await profile_for(interaction)
+    rows = await run_db(game.loot_inventory, profile['id'])
+    if not rows:
+        return await interaction.followup.send(
+            view=v2_view('# Loot Inventory\n\nYou have not extracted any Loot yet. Use `/extraction` to begin.', color=0xF97316),
+            ephemeral=True,
+        )
+    lines = ['# Loot Inventory\n']
+    current_rarity = None
+    for row in sorted(rows, key=lambda item: ((item.get('loot_items') or {}).get('rarity', 1), (item.get('loot_items') or {}).get('display_name', ''))):
+        item = row.get('loot_items') or {}
+        rarity = item.get('rarity', 1)
+        if rarity != current_rarity:
+            if current_rarity is not None:
+                lines.append('')
+            current_rarity = rarity
+            lines.append(f'**{RARITY_NAMES.get(rarity, "Unknown").upper()}**')
+        lines.append(f'• **{item.get("display_name", "Unknown Loot")}** ×{int(row["quantity"]):,} · Value {int(item.get("loot_value", 0)):,} Credits')
+    await interaction.followup.send(view=v2_view('\n'.join(lines), color=0xF97316), ephemeral=True)
 
 
 @tree.command(name='open-key', description='Use a key to open a random part box')

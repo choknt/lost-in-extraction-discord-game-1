@@ -14,6 +14,7 @@ KEY_LOOT_DESCRIPTIONS = {
     'purple': 'Uncommon–Epic loot pool',
     'orange': 'Rare–Legendary loot pool',
 }
+EXTRACTION_ZONES = ('safehouse', 'industrial', 'military', 'underground_lab', 'black_site')
 
 class GameService:
     def __init__(self, db: Client, cloudinary_url, drop_every: int = 20):
@@ -371,3 +372,41 @@ class GameService:
         rewards = [{**by_id[part_id], 'quantity_opened': count} for part_id, count in counts.items() if part_id in by_id]
         self.sync_assembled_weapons(profile['id'])
         return int(result[0]['new_key_quantity']), rewards
+
+    def extraction_zones(self):
+        return (self.db.table('extraction_zones')
+                .select('slug,display_name,description,entry_fee,success_percent,min_rarity,max_rarity')
+                .eq('active', True)
+                .order('entry_fee')
+                .execute().data)
+
+    def assembled_for_extraction(self, profile_id: str):
+        return (self.db.table('assembled_weapons')
+                .select('weapon_id,assembled_at,weapons(id,name,slug,rarity,image_url)')
+                .eq('player_id', profile_id)
+                .order('assembled_at')
+                .execute().data)
+
+    def run_extraction(self, profile: dict, weapon_id: str, zone_slug: str):
+        if zone_slug not in EXTRACTION_ZONES:
+            raise ValueError('Invalid extraction zone')
+        try:
+            UUID(weapon_id)
+        except (ValueError, TypeError):
+            raise ValueError('Please choose one of your assembled weapons')
+        result = self.db.rpc('run_extraction', {
+            'p_profile_id': profile['id'],
+            'p_weapon_id': weapon_id,
+            'p_zone_slug': zone_slug,
+        }).execute().data
+        if not result:
+            raise ValueError('Extraction did not return a result')
+        return result[0]
+
+    def loot_inventory(self, profile_id: str):
+        return (self.db.table('player_loot')
+                .select('loot_id,quantity,loot_items(slug,display_name,rarity,loot_value,icon_url)')
+                .eq('player_id', profile_id)
+                .gt('quantity', 0)
+                .order('quantity', desc=True)
+                .execute().data)

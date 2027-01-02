@@ -17,6 +17,8 @@ The bot counts every message sent by a human member, including short messages an
 - `/daily` — Claim a daily Credits, key, and XP reward.
 - `/shop` — Select a key and use quantity buttons: +1, +10, +100, or +1,000.
 - `/buy <color> [quantity]` — Buy Common, Epic, or Legendary keys with Discord choices.
+- `/extraction` — Enter an extraction zone with an assembled weapon and search for future-use Loot.
+- `/loot` — View Loot collected from successful extraction runs.
 - `/open-key` — Select a key and open 1, 5, 10, 100, or 1,000 boxes; rewards are listed together.
 - `/sell` — Select duplicate parts and choose a sale quantity with buttons.
 - `/set-drop-channel <channel>` — Configure the single announcement channel for weapon drops. Restricted to the configured game administrator.
@@ -36,7 +38,7 @@ The current game administrator is Discord user ID `770227564442026024`. After de
 1. Create a Discord Application and Bot, then enable **Message Content Intent**.
 2. Copy `.env.example` to `.env`.
 3. Set the Discord token, Supabase URL, Supabase **service-role key**, Cloudinary cloud name, `DROP_EVERY_MESSAGES`, and `DISCORD_ADMIN_USER_ID`. The service-role key must stay server-side and must never be committed or exposed to users.
-4. Apply migrations in order: `db/001_initial_schema.sql`, `db/002_seed_weapons.sql`, `db/004_configurable_drop_and_production_security.sql`, `db/005_rewards_settings_transactions.sql`, `db/006_assembled_weapons_batch_open.sql`, `db/007_rpg7_legendary.sql`, `db/008_grant_assembled_weapons_service_role.sql`, `db/009_mixed_key_loot_pools.sql`, `db/010_preserve_original_part.sql`, `db/011_atomic_rewards_and_collection_leaderboard.sql`, `db/012_cap_level_rewards.sql`, and `db/013_loot_catalog.sql`. The already provisioned project has these migrations applied. Do not apply the old permissive `db/003_bot_mvp_policies.sql` in production.
+4. Apply migrations in order: `db/001_initial_schema.sql`, `db/002_seed_weapons.sql`, `db/004_configurable_drop_and_production_security.sql`, `db/005_rewards_settings_transactions.sql`, `db/006_assembled_weapons_batch_open.sql`, `db/007_rpg7_legendary.sql`, `db/008_grant_assembled_weapons_service_role.sql`, `db/009_mixed_key_loot_pools.sql`, `db/010_preserve_original_part.sql`, `db/011_atomic_rewards_and_collection_leaderboard.sql`, `db/012_cap_level_rewards.sql`, `db/013_loot_catalog.sql`, and `db/014_extraction.sql`. The already provisioned project has migrations through `013` applied; apply `014` before using `/extraction`. Do not apply the old permissive `db/003_bot_mvp_policies.sql` in production.
 5. Run `python scripts/seed_weapons.py` to seed 35 weapons and six parts per weapon, then run `python scripts/seed_loot.py` to seed the 62-item Wiki loot catalog. Loot catalog items are stored for future features only; they are not weapon drops.
 6. Install dependencies with `pip install -r requirements.txt`.
 7. Start the bot with `python -m bot`.
@@ -64,4 +66,4 @@ The weapon artwork was imported from `https://lostinextraction.com/wiki` into th
 
 ## Status
 
-The project includes transactional purchase, sell, and key-opening RPCs, daily rewards, level rewards, collection pages, leaderboards, a separate 62-item Wiki loot catalog for future features, per-server drop settings, and Components V2 game messages. The current drop system remains weapon-parts only.
+The project includes transactional purchase, sell, and key-opening RPCs, daily rewards, level rewards, collection pages, leaderboards, a separate 62-item Wiki loot catalog, an initial Extraction system with five risk zones and a player Loot inventory, per-server drop settings, and Components V2 game messages. The current message and key drop system remains weapon-parts only; Loot is awarded only by successful Extraction runs.
