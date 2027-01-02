@@ -290,11 +290,18 @@ class MarketBuyModal(discord.ui.Modal):
             if quantity < 1:
                 raise ValueError('Quantity must be at least 1')
             result = await run_db(game.buy_market_listing, self.profile, self.listing['id'], quantity)
-            text = (f'# Purchase Complete\n\nBought **{result["loot_name"]} ×{result["quantity_bought"]:,}**.\n'
-                    f'Paid: **{int(result["gross_total"]):,} Salvage Marks**\n'
-                    f'Seller tax (7%): **{int(result["tax"]):,} Salvage Marks**\n'
-                    f'Your balance: **{int(result["buyer_balance"]):,}**')
-            await interaction.followup.send(view=v2_view(text, color=0x22C55E), ephemeral=True)
+            if int(result['quantity_bought']) == 0:
+                text = (f'# Listing Expired\n\n**{result["loot_name"]}** was already expired.\n'
+                        'The remaining Loot was returned to the seller.\n\n'
+                        f'Your balance: **{int(result["buyer_balance"]):,} Salvage Marks**')
+                color = 0xF59E0B
+            else:
+                text = (f'# Purchase Complete\n\nBought **{result["loot_name"]} ×{result["quantity_bought"]:,}**.\n'
+                        f'Paid: **{int(result["gross_total"]):,} Salvage Marks**\n'
+                        f'Seller tax (7%): **{int(result["tax"]):,} Salvage Marks**\n'
+                        f'Your balance: **{int(result["buyer_balance"]):,}**')
+                color = 0x22C55E
+            await interaction.followup.send(view=v2_view(text, color=color), ephemeral=True)
             rows = await run_db(game.market_listings, self.profile['guild_id'])
             await interaction.followup.send(view=MarketListingsView(self.profile, rows, page=0), ephemeral=True)
         except Exception as ex:
