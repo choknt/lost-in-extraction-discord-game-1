@@ -441,18 +441,21 @@ class GameService:
                 .eq('player_id', profile_id).gt('quantity', 0)
                 .order('quantity', desc=True).execute().data)
 
-    def market_listings(self, guild_id: str, limit: int = 25):
-        rows = (self.db.table('marketplace_listings')
-                .select('id,remaining_quantity,price_per_unit,created_at,loot_items(display_name,rarity,loot_value),player_profiles(display_name,guild_id)')
-                .eq('status', 'active').order('created_at', desc=True).limit(limit * 3)
-                .execute().data)
-        return [row for row in rows if (row.get('player_profiles') or {}).get('guild_id') == guild_id][:limit]
-
-    def my_market_listings(self, profile_id: str, limit: int = 25):
+    def market_listings(self, guild_id: str, limit: int = 26, offset: int = 0):
+        now = datetime.now(timezone.utc).isoformat()
         return (self.db.table('marketplace_listings')
-                .select('id,remaining_quantity,price_per_unit,status,created_at,loot_items(display_name,rarity)')
-                .eq('seller_id', profile_id).eq('status', 'active')
-                .order('created_at', desc=True).limit(limit).execute().data)
+                .select('id,remaining_quantity,price_per_unit,created_at,expires_at,loot_items(display_name,rarity,loot_value),player_profiles(display_name,guild_id)')
+                .eq('status', 'active').gt('expires_at', now)
+                .eq('player_profiles.guild_id', guild_id)
+                .order('created_at', desc=True).range(offset, offset + limit - 1)
+                .execute().data)
+
+    def my_market_listings(self, profile_id: str, limit: int = 26, offset: int = 0):
+        now = datetime.now(timezone.utc).isoformat()
+        return (self.db.table('marketplace_listings')
+                .select('id,remaining_quantity,price_per_unit,status,created_at,expires_at,loot_items(display_name,rarity)')
+                .eq('seller_id', profile_id).eq('status', 'active').gt('expires_at', now)
+                .order('created_at', desc=True).range(offset, offset + limit - 1).execute().data)
 
     def market_history(self, profile_id: str, limit: int = 25):
         return (self.db.table('marketplace_trades')
