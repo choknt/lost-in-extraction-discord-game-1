@@ -116,10 +116,9 @@ class MarketLootModal(discord.ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction):
         try:
-            quantity = int(self.quantity.value)
-            if quantity < 1 or quantity > int(self.row['quantity']):
-                raise ValueError('Quantity is outside the available amount')
-            item = self.row.get('loot_items') or {}
+            quantity = int(str(self.quantity.value).strip())
+            if quantity < 1:
+                raise ValueError('Quantity must be at least 1')
             if self.mode == 'system':
                 result = await run_db(game.sell_loot_to_system, self.profile, self.row['loot_id'], quantity)
                 text = (f'# Loot Sold to System\n\nSold **{result["loot_name"]} ×{result["quantity_sold"]:,}**.\n'
@@ -208,7 +207,10 @@ class MarketBuyModal(discord.ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction):
         try:
-            result = await run_db(game.buy_market_listing, self.profile, self.listing['id'], int(self.quantity.value))
+            quantity = int(str(self.quantity.value).strip())
+            if quantity < 1:
+                raise ValueError('Quantity must be at least 1')
+            result = await run_db(game.buy_market_listing, self.profile, self.listing['id'], quantity)
             text = (f'# Purchase Complete\n\nBought **{result["loot_name"]} ×{result["quantity_bought"]:,}**.\n'
                     f'Paid: **{int(result["gross_total"]):,} Salvage Marks**\n'
                     f'Seller tax: **{int(result["tax"]):,} Salvage Marks**\n'
