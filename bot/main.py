@@ -115,11 +115,11 @@ class MarketLootModal(discord.ui.Modal):
     def __init__(self, profile: dict, row: dict, mode: str):
         super().__init__(title='Sell Loot to System' if mode == 'system' else 'Create Marketplace Listing')
         self.profile, self.row, self.mode = profile, row, mode
-        self.quantity = discord.ui.TextInput(label='Quantity', placeholder=f'Maximum: {row["quantity"]}', required=True, max_length=6)
+        self.quantity = discord.ui.TextInput(label=f'Quantity (max {row["quantity"]})', placeholder=f'Enter 1-{row["quantity"]}', required=True, max_length=6)
         self.add_item(self.quantity)
         if mode == 'listing':
             self.minimum_price = market_min_price(row)
-            self.price = discord.ui.TextInput(label='Price per unit (Salvage Marks)', placeholder=f'Minimum: {self.minimum_price:,}', required=True, max_length=12)
+            self.price = discord.ui.TextInput(label=f'Price per unit (min {self.minimum_price:,} SM)', placeholder=f'Minimum: {self.minimum_price:,}', required=True, max_length=12)
             self.add_item(self.price)
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -162,7 +162,11 @@ class MarketLootView(OwnedView):
             slug = item.get('slug', row['loot_id'][:8])
             rarity = RARITY_NAMES.get(int(item.get('rarity', 1)), 'Unknown')
             value = int(item.get('loot_value', 0))
-            details.append(f'• **{name}** (`{slug}`) · {rarity} · Owned: **×{int(row["quantity"]):,}** · Wiki value: {value:,}')
+            system_value = max(1, round(value / 1000))
+            if mode == 'listing':
+                details.append(f'• **{name}** (`{slug}`) · {rarity} · Owned: **×{int(row["quantity"]):,}** · Minimum listing: **{market_min_price(row):,} SM**')
+            else:
+                details.append(f'• **{name}** (`{slug}`) · {rarity} · Owned: **×{int(row["quantity"]):,}** · System sale: **{system_value:,} SM each**')
             options.append(discord.SelectOption(
                 label=f'{name} · Owned ×{int(row["quantity"]):,}', value=row['loot_id'],
                 description=f'{rarity} · Wiki value {value:,}'[:100],
