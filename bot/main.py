@@ -171,7 +171,7 @@ class MarketLootView(OwnedView):
             slug = item.get('slug', row['loot_id'][:8])
             rarity = RARITY_NAMES.get(int(item.get('rarity', 1)), 'Unknown')
             value = int(item.get('loot_value', 0))
-            system_value = max(1, round(value / 1000))
+            system_value = market_min_price(row)
             if mode == 'listing':
                 details.append(f'• **{name}** (`{slug}`) · {rarity} · Owned: **×{int(row["quantity"]):,}** · Minimum listing: **{market_min_price(row):,} SM**')
             else:
