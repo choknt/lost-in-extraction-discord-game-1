@@ -66,6 +66,7 @@ The weapon artwork was imported from `https://lostinextraction.com/wiki` into th
 
 - Kiattisak Namthong — Project owner.
 - Manus — Development assistant and implementation contributor.
+- Claude (Anthropic) — AI assistant, code review, and feedback contributor.
 
 ## Status
 
