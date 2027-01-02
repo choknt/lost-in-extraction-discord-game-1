@@ -57,6 +57,220 @@ class OwnedView(discord.ui.LayoutView):
         return True
 
 
+class MarketView(OwnedView):
+    def __init__(self, profile: dict, balance: int):
+        super().__init__(owner_id=int(profile['discord_user_id']))
+        self.profile = profile
+        content = (
+            '# Marketplace\n\n'
+            f'**Salvage Marks:** {balance:,}\n\n'
+            'Salvage Marks are earned from successful Extraction runs and selling Loot to the system.\n\n'
+            'Choose a Marketplace action:'
+        )
+        buttons = []
+        for label, callback, style in (
+            ('Buy from Players', self.buy, discord.ButtonStyle.primary),
+            ('Sell Loot to System', self.sell_system, discord.ButtonStyle.success),
+            ('Create Listing', self.create_listing, discord.ButtonStyle.primary),
+            ('My Listings', self.my_listings, discord.ButtonStyle.secondary),
+            ('Trade History', self.history, discord.ButtonStyle.secondary),
+        ):
+            button = discord.ui.Button(label=label, style=style)
+            button.callback = callback
+            buttons.append(button)
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay(content), button_row(*buttons[:2]),
+            button_row(*buttons[2:4]), button_row(buttons[4]), accent_color=0xF59E0B,
+        ))
+
+    async def buy(self, interaction: discord.Interaction):
+        listings = await run_db(game.market_listings, self.profile['guild_id'])
+        await interaction.response.edit_message(view=MarketListingsView(self.profile, listings))
+
+    async def sell_system(self, interaction: discord.Interaction):
+        rows = await run_db(game.market_inventory, self.profile['id'])
+        await interaction.response.edit_message(view=MarketLootView(self.profile, rows, 'system'))
+
+    async def create_listing(self, interaction: discord.Interaction):
+        rows = await run_db(game.market_inventory, self.profile['id'])
+        await interaction.response.edit_message(view=MarketLootView(self.profile, rows, 'listing'))
+
+    async def my_listings(self, interaction: discord.Interaction):
+        rows = await run_db(game.my_market_listings, self.profile['id'])
+        await interaction.response.edit_message(view=MarketMyListingsView(self.profile, rows))
+
+    async def history(self, interaction: discord.Interaction):
+        rows = await run_db(game.market_history, self.profile['id'])
+        await interaction.response.edit_message(view=MarketHistoryView(self.profile, rows))
+
+
+class MarketLootModal(discord.ui.Modal):
+    def __init__(self, profile: dict, row: dict, mode: str):
+        super().__init__(title='Sell Loot to System' if mode == 'system' else 'Create Marketplace Listing')
+        self.profile, self.row, self.mode = profile, row, mode
+        self.quantity = discord.ui.TextInput(label='Quantity', placeholder=f'Maximum: {row["quantity"]}', required=True, max_length=6)
+        self.add_item(self.quantity)
+        if mode == 'listing':
+            self.price = discord.ui.TextInput(label='Price per unit (Salvage Marks)', placeholder='Example: 25', required=True, max_length=12)
+            self.add_item(self.price)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        try:
+            quantity = int(self.quantity.value)
+            if quantity < 1 or quantity > int(self.row['quantity']):
+                raise ValueError('Quantity is outside the available amount')
+            item = self.row.get('loot_items') or {}
+            if self.mode == 'system':
+                result = await run_db(game.sell_loot_to_system, self.profile, self.row['loot_id'], quantity)
+                text = (f'# Loot Sold to System\n\nSold **{result["loot_name"]} ×{result["quantity_sold"]:,}**.\n'
+                        f'Received **{int(result["salvage_marks_received"]):,} Salvage Marks**.\n'
+                        f'**Balance:** {int(result["salvage_marks_remaining"]):,}')
+            else:
+                price = int(self.price.value)
+                result = await run_db(game.create_market_listing, self.profile, self.row['loot_id'], quantity, price)
+                text = (f'# Listing Created\n\nListed **{result["loot_name"]} ×{result["quantity_listed"]:,}**\n'
+                        f'Price: **{int(result["price_per_unit"]):,} Salvage Marks each**')
+            await interaction.response.send_message(view=v2_view(text, color=0x22C55E), ephemeral=True)
+        except Exception as ex:
+            await interaction.response.send_message(view=v2_view(f'# Marketplace Error\n\n{ex}', color=0xEF4444), ephemeral=True)
+
+
+class MarketLootView(OwnedView):
+    def __init__(self, profile: dict, rows: list[dict], mode: str):
+        super().__init__(owner_id=int(profile['discord_user_id']))
+        self.profile, self.rows, self.mode = profile, rows[:25], mode
+        title = 'Sell Loot to System' if mode == 'system' else 'Create Marketplace Listing'
+        description = 'Select Loot to sell for Salvage Marks.' if mode == 'system' else 'Select Loot, then enter quantity and price.'
+        if not self.rows:
+            text = f'# {title}\n\nYou have no Loot available.'
+            self.add_item(discord.ui.Container(discord.ui.TextDisplay(text), button_row(self.back), accent_color=0xF59E0B))
+            return
+        select = discord.ui.Select(placeholder='Make a selection', options=[
+            discord.SelectOption(label=f'{(row.get("loot_items") or {}).get("display_name", "Unknown Loot")} ×{row["quantity"]:,}', value=row['loot_id'], description=f'{(row.get("loot_items") or {}).get("rarity", 1)} rarity')
+            for row in self.rows
+        ])
+        select.callback = self.select
+        self.add_item(discord.ui.Container(discord.ui.TextDisplay(f'# {title}\n\n{description}'), discord.ui.ActionRow(select), button_row(self.back), accent_color=0xF59E0B))
+
+    @property
+    def back(self):
+        button = discord.ui.Button(label='Back to Marketplace', style=discord.ButtonStyle.secondary)
+        button.callback = self.go_back
+        return button
+
+    async def go_back(self, interaction: discord.Interaction):
+        balance = await run_db(game.salvage_balance, self.profile['id'])
+        await interaction.response.edit_message(view=MarketView(self.profile, balance))
+
+    async def select(self, interaction: discord.Interaction):
+        row = next(row for row in self.rows if row['loot_id'] == interaction.data['values'][0])
+        await interaction.response.send_modal(MarketLootModal(self.profile, row, self.mode))
+
+
+class MarketListingsView(OwnedView):
+    def __init__(self, profile: dict, rows: list[dict]):
+        super().__init__(owner_id=int(profile['discord_user_id']))
+        self.profile, self.rows = profile, rows
+        if not rows:
+            text = '# Buy from Players\n\nThere are no active listings right now.'
+            self.add_item(discord.ui.Container(discord.ui.TextDisplay(text), button_row(self.back), accent_color=0xF59E0B))
+            return
+        options = []
+        for row in rows[:25]:
+            item = row.get('loot_items') or {}
+            seller = row.get('player_profiles') or {}
+            options.append(discord.SelectOption(label=f'{item.get("display_name", "Loot")} · {int(row["price_per_unit"]):,} SM', value=row['id'], description=f'{row["remaining_quantity"]:,} available · {seller.get("display_name", "Player")}'))
+        select = discord.ui.Select(placeholder='Select a listing', options=options)
+        select.callback = self.select
+        self.add_item(discord.ui.Container(discord.ui.TextDisplay('# Buy from Players\n\nSelect a listing to buy. Prices include 7% marketplace tax for the seller.'), discord.ui.ActionRow(select), button_row(self.back), accent_color=0xF59E0B))
+
+    @property
+    def back(self):
+        button = discord.ui.Button(label='Back to Marketplace', style=discord.ButtonStyle.secondary)
+        button.callback = self.go_back
+        return button
+
+    async def go_back(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=MarketView(self.profile, await run_db(game.salvage_balance, self.profile['id'])))
+
+    async def select(self, interaction: discord.Interaction):
+        listing = next(row for row in self.rows if row['id'] == interaction.data['values'][0])
+        modal = MarketBuyModal(self.profile, listing)
+        await interaction.response.send_modal(modal)
+
+
+class MarketBuyModal(discord.ui.Modal):
+    def __init__(self, profile: dict, listing: dict):
+        super().__init__(title='Buy Marketplace Listing')
+        self.profile, self.listing = profile, listing
+        self.quantity = discord.ui.TextInput(label='Quantity', placeholder=f'Maximum: {listing["remaining_quantity"]}', required=True, max_length=6)
+        self.add_item(self.quantity)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        try:
+            result = await run_db(game.buy_market_listing, self.profile, self.listing['id'], int(self.quantity.value))
+            text = (f'# Purchase Complete\n\nBought **{result["loot_name"]} ×{result["quantity_bought"]:,}**.\n'
+                    f'Paid: **{int(result["gross_total"]):,} Salvage Marks**\n'
+                    f'Seller tax: **{int(result["tax"]):,} Salvage Marks**\n'
+                    f'Your balance: **{int(result["buyer_balance"]):,}**')
+            await interaction.response.send_message(view=v2_view(text, color=0x22C55E), ephemeral=True)
+        except Exception as ex:
+            await interaction.response.send_message(view=v2_view(f'# Marketplace Error\n\n{ex}', color=0xEF4444), ephemeral=True)
+
+
+class MarketMyListingsView(OwnedView):
+    def __init__(self, profile: dict, rows: list[dict]):
+        super().__init__(owner_id=int(profile['discord_user_id']))
+        self.profile, self.rows = profile, rows
+        if not rows:
+            text = '# My Listings\n\nYou have no active listings.'
+            self.add_item(discord.ui.Container(discord.ui.TextDisplay(text), button_row(self.back), accent_color=0xF59E0B))
+            return
+        select = discord.ui.Select(placeholder='Select a listing to cancel', options=[
+            discord.SelectOption(label=f'{(row.get("loot_items") or {}).get("display_name", "Loot")} ×{row["remaining_quantity"]:,}', value=row['id'], description=f'{int(row["price_per_unit"]):,} Salvage Marks each')
+            for row in rows[:25]
+        ])
+        select.callback = self.cancel
+        self.add_item(discord.ui.Container(discord.ui.TextDisplay('# My Listings\n\nSelect an active listing to cancel and return the remaining Loot.'), discord.ui.ActionRow(select), button_row(self.back), accent_color=0xF59E0B))
+
+    @property
+    def back(self):
+        button = discord.ui.Button(label='Back to Marketplace', style=discord.ButtonStyle.secondary)
+        button.callback = self.go_back
+        return button
+
+    async def go_back(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=MarketView(self.profile, await run_db(game.salvage_balance, self.profile['id'])))
+
+    async def cancel(self, interaction: discord.Interaction):
+        try:
+            result = await run_db(game.cancel_market_listing, self.profile, interaction.data['values'][0])
+            await interaction.response.send_message(view=v2_view(f'# Listing Cancelled\n\nReturned **{result["loot_name"]} ×{result["quantity_returned"]:,}** to your Loot inventory.', color=0x22C55E), ephemeral=True)
+        except Exception as ex:
+            await interaction.response.send_message(view=v2_view(f'# Marketplace Error\n\n{ex}', color=0xEF4444), ephemeral=True)
+
+
+class MarketHistoryView(OwnedView):
+    def __init__(self, profile: dict, rows: list[dict]):
+        super().__init__(owner_id=int(profile['discord_user_id']))
+        lines = ['# Trade History\n']
+        if not rows:
+            lines.append('No Marketplace trades recorded yet.')
+        for row in rows[:10]:
+            item = row.get('loot_items') or {}
+            lines.append(f'• **{item.get("display_name", "Loot")} ×{row["quantity"]:,}** · {int(row["gross_total"]):,} SM · Tax {int(row["tax"]):,} SM')
+        self.add_item(discord.ui.Container(discord.ui.TextDisplay('\n'.join(lines)), button_row(self.back), accent_color=0xF59E0B))
+
+    @property
+    def back(self):
+        button = discord.ui.Button(label='Back to Marketplace', style=discord.ButtonStyle.secondary)
+        button.callback = self.go_back
+        return button
+
+    async def go_back(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=MarketView(self.profile, await run_db(game.salvage_balance, self.profile['id'])))
+
+
 class ExtractionView(OwnedView):
     def __init__(self, profile: dict, zones: list[dict], weapons: list[dict],
                  selected_zone: str | None = None, selected_weapon: str | None = None,
@@ -137,6 +351,8 @@ class ExtractionView(OwnedView):
                     f'**Loot rarity:** {RARITY_NAMES.get(result["loot_rarity"], "Unknown")}\n\n'
                     f'**Entry fee:** {int(result["entry_fee"]):,} Credits\n'
                     f'**Credits remaining:** {int(result["credits_remaining"]):,}\n'
+                    f'**Salvage Marks earned:** {int(result["salvage_marks_awarded"]):,}\n'
+                    f'**Salvage Marks balance:** {int(result["salvage_marks_remaining"]):,}\n'
                     f'**Daily runs:** {result["daily_runs"]}/{result["daily_limit"]}'
                 )
                 view = v2_view(content, color=RARITY_COLORS.get(result['loot_rarity'], 0xF97316), image_url=result['loot_icon_url'])
@@ -147,6 +363,7 @@ class ExtractionView(OwnedView):
                     f'**Weapon used:** {result["weapon_name"]}\n\n'
                     f'**Entry fee lost:** {int(result["entry_fee"]):,} Credits\n'
                     f'**Credits remaining:** {int(result["credits_remaining"]):,}\n'
+                    f'**Salvage Marks:** {int(result["salvage_marks_remaining"]):,}\n'
                     f'**Daily runs:** {result["daily_runs"]}/{result["daily_limit"]}\n\n'
                     'Your assembled weapon was not lost.'
                 )
@@ -545,7 +762,8 @@ class ProfileView(discord.ui.LayoutView):
             content = (f'# Profile: {profile["display_name"]}\n\n**Credits:** {profile["credits"]:,}\n'
                        f'**Level / XP:** {1 + profile["experience"] // 100} / {profile["experience"]:,}\n'
                        f'**Messages:** {profile["message_count"]:,}\n**Parts:** {stats["unique_parts"]} unique / {stats["total_parts"]} total\n'
-                       f'**Assembled weapons:** {len(assembled)}\n**Keys:** Common {keys["green"]} · Epic {keys["purple"]} · Legendary {keys["orange"]}\n\n'
+                       f'**Assembled weapons:** {len(assembled)}\n**Keys:** Common {keys["green"]} · Epic {keys["purple"]} · Legendary {keys["orange"]}\n'
+                       f'**Salvage Marks:** {int(profile.get("salvage_marks", 0)):,}\n\n'
                        'Use the Next button to view assembled weapons.')
             container = discord.ui.Container(discord.ui.TextDisplay(f'{content}\n\nPage 1/{total_pages}'), accent_color=0x5865F2)
         else:
@@ -864,6 +1082,7 @@ async def help_command(interaction: discord.Interaction):
         '`/extraction` · Enter a zone with an assembled weapon and search for Loot.\n'
         '`/loot` · View Loot collected from successful extraction runs.\n'
         '`/extraction-history` · View recent Extraction results and entry fees.\n'
+        '`/market` · Buy, sell, list, and manage Loot using Salvage Marks.\n'
         '`/open-key` · Select a key and open 1, 5, 10, 100, or 1,000 boxes.\n'
         '`/sell` · Select duplicate parts and sell them with buttons.\n'
         '`/assemble` · Assemble every weapon with all six unique parts.\n\n'
@@ -1002,6 +1221,16 @@ async def loot(interaction: discord.Interaction):
             lines.append(f'**{RARITY_NAMES.get(rarity, "Unknown").upper()}**')
         lines.append(f'• **{item.get("display_name", "Unknown Loot")}** ×{int(row["quantity"]):,} · Value {int(item.get("loot_value", 0)):,} Credits')
     await interaction.followup.send(view=v2_view('\n'.join(lines), color=0xF97316), ephemeral=True)
+
+
+@tree.command(name='market', description='Buy and sell Loot using Salvage Marks')
+async def market(interaction: discord.Interaction):
+    if not interaction.guild:
+        return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+    profile = await profile_for(interaction)
+    balance = await run_db(game.salvage_balance, profile['id'])
+    await interaction.followup.send(view=MarketView(profile, balance), ephemeral=True)
 
 
 @tree.command(name='extraction-history', description='View your recent extraction runs')

@@ -429,3 +429,66 @@ class GameService:
                 .order('created_at', desc=True)
                 .limit(limit)
                 .execute().data)
+
+    def salvage_balance(self, profile_id: str):
+        row = (self.db.table('player_profiles').select('salvage_marks')
+               .eq('id', profile_id).maybe_single().execute())
+        return int(row.data['salvage_marks']) if row and row.data else 0
+
+    def market_inventory(self, profile_id: str):
+        return (self.db.table('player_loot')
+                .select('loot_id,quantity,loot_items(slug,display_name,rarity,loot_value,icon_url)')
+                .eq('player_id', profile_id).gt('quantity', 0)
+                .order('quantity', desc=True).execute().data)
+
+    def market_listings(self, guild_id: str, limit: int = 25):
+        rows = (self.db.table('marketplace_listings')
+                .select('id,remaining_quantity,price_per_unit,created_at,loot_items(display_name,rarity,loot_value),player_profiles(display_name,guild_id)')
+                .eq('status', 'active').order('created_at', desc=True).limit(limit * 3)
+                .execute().data)
+        return [row for row in rows if (row.get('player_profiles') or {}).get('guild_id') == guild_id][:limit]
+
+    def my_market_listings(self, profile_id: str, limit: int = 25):
+        return (self.db.table('marketplace_listings')
+                .select('id,remaining_quantity,price_per_unit,status,created_at,loot_items(display_name,rarity)')
+                .eq('seller_id', profile_id).eq('status', 'active')
+                .order('created_at', desc=True).limit(limit).execute().data)
+
+    def market_history(self, profile_id: str, limit: int = 25):
+        return (self.db.table('marketplace_trades')
+                .select('quantity,price_per_unit,gross_total,tax,seller_net,created_at,loot_items(display_name),seller:player_profiles!marketplace_trades_seller_id_fkey(display_name),buyer:player_profiles!marketplace_trades_buyer_id_fkey(display_name)')
+                .or_(f'seller_id.eq.{profile_id},buyer_id.eq.{profile_id}')
+                .order('created_at', desc=True).limit(limit).execute().data)
+
+    def sell_loot_to_system(self, profile: dict, loot_id: str, quantity: int):
+        result = self.db.rpc('sell_loot_to_system', {
+            'p_profile_id': profile['id'], 'p_loot_id': loot_id, 'p_quantity': quantity,
+        }).execute().data
+        if not result:
+            raise ValueError('Unable to sell Loot')
+        return result[0]
+
+    def create_market_listing(self, profile: dict, loot_id: str, quantity: int, price_per_unit: int):
+        result = self.db.rpc('create_market_listing', {
+            'p_profile_id': profile['id'], 'p_loot_id': loot_id,
+            'p_quantity': quantity, 'p_price_per_unit': price_per_unit,
+        }).execute().data
+        if not result:
+            raise ValueError('Unable to create listing')
+        return result[0]
+
+    def buy_market_listing(self, profile: dict, listing_id: str, quantity: int):
+        result = self.db.rpc('buy_market_listing', {
+            'p_buyer_id': profile['id'], 'p_listing_id': listing_id, 'p_quantity': quantity,
+        }).execute().data
+        if not result:
+            raise ValueError('Unable to buy listing')
+        return result[0]
+
+    def cancel_market_listing(self, profile: dict, listing_id: str):
+        result = self.db.rpc('cancel_market_listing', {
+            'p_profile_id': profile['id'], 'p_listing_id': listing_id,
+        }).execute().data
+        if not result:
+            raise ValueError('Unable to cancel listing')
+        return result[0]
