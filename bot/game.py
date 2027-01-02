@@ -1,5 +1,6 @@
 import random
 from collections import defaultdict
+from datetime import datetime, timezone
 from uuid import UUID
 from supabase import Client
 
@@ -15,6 +16,7 @@ KEY_LOOT_DESCRIPTIONS = {
     'orange': 'Rare–Legendary loot pool',
 }
 EXTRACTION_ZONES = ('safehouse', 'industrial', 'military', 'underground_lab', 'black_site')
+EXTRACTION_DAILY_LIMIT = 10
 
 class GameService:
     def __init__(self, db: Client, cloudinary_url, drop_every: int = 20):
@@ -380,6 +382,15 @@ class GameService:
                 .order('entry_fee')
                 .execute().data)
 
+    def daily_extraction_count(self, profile_id: str):
+        start_of_day = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        result = (self.db.table('extraction_runs')
+                  .select('id', count='exact')
+                  .eq('player_id', profile_id)
+                  .gte('created_at', start_of_day)
+                  .execute())
+        return int(result.count or 0)
+
     def assembled_for_extraction(self, profile_id: str):
         return (self.db.table('assembled_weapons')
                 .select('weapon_id,assembled_at,weapons(id,name,slug,rarity,image_url)')
@@ -409,4 +420,12 @@ class GameService:
                 .eq('player_id', profile_id)
                 .gt('quantity', 0)
                 .order('quantity', desc=True)
+                .execute().data)
+
+    def extraction_history(self, profile_id: str, limit: int = 50):
+        return (self.db.table('extraction_runs')
+                .select('zone_slug,entry_fee,success,loot_quantity,created_at,weapons(name),loot_items(display_name,rarity)')
+                .eq('player_id', profile_id)
+                .order('created_at', desc=True)
+                .limit(limit)
                 .execute().data)

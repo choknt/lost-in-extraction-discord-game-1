@@ -11,7 +11,7 @@ import discord
 from discord import app_commands
 from supabase import create_client
 from .config import Settings
-from .game import GameService, RARITY_NAMES, RARITY_COLORS, KEY_PRICES, KEY_LABELS, KEY_RARITIES, KEY_LOOT_DESCRIPTIONS
+from .game import GameService, RARITY_NAMES, RARITY_COLORS, KEY_PRICES, KEY_LABELS, KEY_RARITIES, KEY_LOOT_DESCRIPTIONS, EXTRACTION_DAILY_LIMIT
 
 logging.basicConfig(level=logging.INFO)
 settings = Settings.from_env()
@@ -59,16 +59,20 @@ class OwnedView(discord.ui.LayoutView):
 
 class ExtractionView(OwnedView):
     def __init__(self, profile: dict, zones: list[dict], weapons: list[dict],
-                 selected_zone: str | None = None, selected_weapon: str | None = None):
+                 selected_zone: str | None = None, selected_weapon: str | None = None,
+                 daily_count: int = 0):
         super().__init__(owner_id=int(profile['discord_user_id']))
         self.profile = profile
         self.zones = zones
         self.weapons = weapons[:25]
         self.selected_zone = selected_zone
         self.selected_weapon = selected_weapon
+        self.daily_count = daily_count
         zone_by_slug = {zone['slug']: zone for zone in zones}
         selected = zone_by_slug.get(selected_zone)
-        zone_text = '# Extraction\n\nChoose an assembled weapon and an extraction zone.\n'
+        zone_text = (f'# Extraction\n\nChoose an assembled weapon and an extraction zone.\n'
+                     f'**Daily runs:** {daily_count}/{EXTRACTION_DAILY_LIMIT} used · '
+                     f'{max(0, EXTRACTION_DAILY_LIMIT - daily_count)} remaining\n')
         if selected:
             zone_text += f'\n**Selected zone:** {selected["display_name"]} · {int(selected["entry_fee"]):,} Credits · {selected["success_percent"]}% success chance'
         zone_text += '\n\n**Extraction zones:**\n' + '\n'.join(
@@ -112,12 +116,12 @@ class ExtractionView(OwnedView):
 
     async def select_zone(self, interaction: discord.Interaction):
         await interaction.response.edit_message(view=ExtractionView(
-            self.profile, self.zones, self.weapons, interaction.data['values'][0], self.selected_weapon,
+            self.profile, self.zones, self.weapons, interaction.data['values'][0], self.selected_weapon, self.daily_count,
         ))
 
     async def select_weapon(self, interaction: discord.Interaction):
         await interaction.response.edit_message(view=ExtractionView(
-            self.profile, self.zones, self.weapons, self.selected_zone, interaction.data['values'][0],
+            self.profile, self.zones, self.weapons, self.selected_zone, interaction.data['values'][0], self.daily_count,
         ))
 
     async def start_extraction(self, interaction: discord.Interaction):
@@ -132,7 +136,8 @@ class ExtractionView(OwnedView):
                     f'**Loot found:** {result["loot_name"]} ×{result["loot_quantity"]}\n'
                     f'**Loot rarity:** {RARITY_NAMES.get(result["loot_rarity"], "Unknown")}\n\n'
                     f'**Entry fee:** {int(result["entry_fee"]):,} Credits\n'
-                    f'**Credits remaining:** {int(result["credits_remaining"]):,}'
+                    f'**Credits remaining:** {int(result["credits_remaining"]):,}\n'
+                    f'**Daily runs:** {result["daily_runs"]}/{result["daily_limit"]}'
                 )
                 view = v2_view(content, color=RARITY_COLORS.get(result['loot_rarity'], 0xF97316), image_url=result['loot_icon_url'])
             else:
@@ -141,13 +146,55 @@ class ExtractionView(OwnedView):
                     f'You did not extract any Loot from **{result["zone_name"]}**.\n'
                     f'**Weapon used:** {result["weapon_name"]}\n\n'
                     f'**Entry fee lost:** {int(result["entry_fee"]):,} Credits\n'
-                    f'**Credits remaining:** {int(result["credits_remaining"]):,}\n\n'
+                    f'**Credits remaining:** {int(result["credits_remaining"]):,}\n'
+                    f'**Daily runs:** {result["daily_runs"]}/{result["daily_limit"]}\n\n'
                     'Your assembled weapon was not lost.'
                 )
                 view = v2_view(content, color=0xEF4444)
         except Exception as ex:
             view = v2_view(f'# Unable to Start Extraction\n\n{ex}', color=0xEF4444)
         await interaction.followup.edit_message(interaction.message.id, view=view)
+
+
+class ExtractionHistoryView(OwnedView):
+    def __init__(self, profile: dict, rows: list[dict], page: int = 0):
+        super().__init__(owner_id=int(profile['discord_user_id']))
+        self.profile = profile
+        self.rows = rows
+        self.page = page
+        page_size = 8
+        total_pages = max(1, (len(rows) + page_size - 1) // page_size)
+        selected = rows[page * page_size:(page + 1) * page_size]
+        lines = [f'# Extraction History · Page {page + 1}/{total_pages}\n']
+        if not selected:
+            lines.append('No extraction runs recorded yet.')
+        for row in selected:
+            weapon = row.get('weapons') or {}
+            loot = row.get('loot_items') or {}
+            status = 'SUCCESS' if row['success'] else 'FAILED'
+            result = f'{loot.get("display_name", "No Loot")} ×{row["loot_quantity"]}' if row['success'] else 'No Loot'
+            timestamp = str(row.get('created_at', '')).replace('T', ' ')[:16]
+            lines.append(
+                f'**{status}** · {row["zone_slug"].replace("_", " ").title()}\n'
+                f'• Weapon: {weapon.get("name", "Unknown")}\n'
+                f'• Result: {result}\n'
+                f'• Entry fee: {int(row["entry_fee"]):,} Credits · {timestamp}\n'
+            )
+        previous = discord.ui.Button(label='Previous', style=discord.ButtonStyle.secondary, disabled=page <= 0)
+        next_button = discord.ui.Button(label='Next', style=discord.ButtonStyle.primary, disabled=page >= total_pages - 1)
+        previous.callback = self.previous
+        next_button.callback = self.next
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay('\n'.join(lines).rstrip()),
+            button_row(previous, next_button),
+            accent_color=0xF97316,
+        ))
+
+    async def previous(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=ExtractionHistoryView(self.profile, self.rows, self.page - 1))
+
+    async def next(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=ExtractionHistoryView(self.profile, self.rows, self.page + 1))
 
 
 def is_game_admin(interaction: discord.Interaction) -> bool:
@@ -816,6 +863,7 @@ async def help_command(interaction: discord.Interaction):
         '`/buy` · Purchase a selected key quantity.\n'
         '`/extraction` · Enter a zone with an assembled weapon and search for Loot.\n'
         '`/loot` · View Loot collected from successful extraction runs.\n'
+        '`/extraction-history` · View recent Extraction results and entry fees.\n'
         '`/open-key` · Select a key and open 1, 5, 10, 100, or 1,000 boxes.\n'
         '`/sell` · Select duplicate parts and sell them with buttons.\n'
         '`/assemble` · Assemble every weapon with all six unique parts.\n\n'
@@ -911,6 +959,7 @@ async def extraction(interaction: discord.Interaction):
     profile = await profile_for(interaction)
     zones = await run_db(game.extraction_zones)
     weapons = await run_db(game.assembled_for_extraction, profile['id'])
+    daily_count = await run_db(game.daily_extraction_count, profile['id'])
     if not weapons:
         return await interaction.followup.send(
             view=v2_view(
@@ -926,7 +975,7 @@ async def extraction(interaction: discord.Interaction):
             view=v2_view('# Extraction Unavailable\n\nNo extraction zones are configured yet.', color=0xEF4444),
             ephemeral=True,
         )
-    await interaction.followup.send(view=ExtractionView(profile, zones, weapons), ephemeral=True)
+    await interaction.followup.send(view=ExtractionView(profile, zones, weapons, daily_count=daily_count), ephemeral=True)
 
 
 @tree.command(name='loot', description='View Loot collected from extraction runs')
@@ -953,6 +1002,16 @@ async def loot(interaction: discord.Interaction):
             lines.append(f'**{RARITY_NAMES.get(rarity, "Unknown").upper()}**')
         lines.append(f'• **{item.get("display_name", "Unknown Loot")}** ×{int(row["quantity"]):,} · Value {int(item.get("loot_value", 0)):,} Credits')
     await interaction.followup.send(view=v2_view('\n'.join(lines), color=0xF97316), ephemeral=True)
+
+
+@tree.command(name='extraction-history', description='View your recent extraction runs')
+async def extraction_history(interaction: discord.Interaction):
+    if not interaction.guild:
+        return await interaction.response.send_message('This command can only be used in a server.', ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+    profile = await profile_for(interaction)
+    rows = await run_db(game.extraction_history, profile['id'])
+    await interaction.followup.send(view=ExtractionHistoryView(profile, rows), ephemeral=True)
 
 
 @tree.command(name='open-key', description='Use a key to open a random part box')
