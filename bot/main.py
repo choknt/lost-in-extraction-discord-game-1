@@ -115,7 +115,14 @@ class MarketLootModal(discord.ui.Modal):
     def __init__(self, profile: dict, row: dict, mode: str):
         super().__init__(title='Sell Loot to System' if mode == 'system' else 'Create Marketplace Listing')
         self.profile, self.row, self.mode = profile, row, mode
-        self.quantity = discord.ui.TextInput(label=f'Quantity (max {row["quantity"]})', placeholder=f'Enter 1-{row["quantity"]}', required=True, max_length=6)
+        self.owned_quantity = int(row['quantity'])
+        self.quantity = discord.ui.TextInput(
+            label=f'Quantity (max {self.owned_quantity})',
+            placeholder=f'Enter 1-{self.owned_quantity}',
+            default='1',
+            required=True,
+            max_length=6,
+        )
         self.add_item(self.quantity)
         if mode == 'listing':
             self.minimum_price = market_min_price(row)
@@ -127,6 +134,8 @@ class MarketLootModal(discord.ui.Modal):
             quantity = int(str(self.quantity.value).strip())
             if quantity < 1:
                 raise ValueError('Quantity must be at least 1')
+            if quantity > self.owned_quantity:
+                raise ValueError(f'Not enough Loot. You own {self.owned_quantity} item(s); maximum quantity is {self.owned_quantity}')
             if self.mode == 'system':
                 result = await run_db(game.sell_loot_to_system, self.profile, self.row['loot_id'], quantity)
                 text = (f'# Loot Sold to System\n\nSold **{result["loot_name"]} ×{result["quantity_sold"]:,}**.\n'
