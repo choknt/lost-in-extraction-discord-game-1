@@ -154,12 +154,25 @@ class MarketLootView(OwnedView):
             text = f'# {title}\n\nYou have no Loot available.'
             self.add_item(discord.ui.Container(discord.ui.TextDisplay(text), button_row(self.back), accent_color=0xF59E0B))
             return
-        select = discord.ui.Select(placeholder='Make a selection', options=[
-            discord.SelectOption(label=f'{(row.get("loot_items") or {}).get("display_name", "Unknown Loot")} ×{row["quantity"]:,}', value=row['loot_id'], description=f'{(row.get("loot_items") or {}).get("rarity", 1)} rarity')
-            for row in self.rows
-        ])
+        details = []
+        options = []
+        for row in self.rows:
+            item = row.get('loot_items') or {}
+            name = item.get('display_name', 'Unknown Loot')
+            slug = item.get('slug', row['loot_id'][:8])
+            rarity = RARITY_NAMES.get(int(item.get('rarity', 1)), 'Unknown')
+            value = int(item.get('loot_value', 0))
+            details.append(f'• **{name}** (`{slug}`) · {rarity} · Owned: **×{int(row["quantity"]):,}** · Wiki value: {value:,}')
+            options.append(discord.SelectOption(
+                label=f'{name} · Owned ×{int(row["quantity"]):,}', value=row['loot_id'],
+                description=f'{rarity} · Wiki value {value:,}'[:100],
+            ))
+        select = discord.ui.Select(placeholder='Select one exact Loot item', options=options)
         select.callback = self.select
-        self.add_item(discord.ui.Container(discord.ui.TextDisplay(f'# {title}\n\n{description}'), discord.ui.ActionRow(select), button_row(self.back), accent_color=0xF59E0B))
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay(f'# {title}\n\n{description}\n\n' + '\n'.join(details)),
+            discord.ui.ActionRow(select), button_row(self.back), accent_color=0xF59E0B,
+        ))
 
     @property
     def back(self):
