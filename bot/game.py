@@ -415,6 +415,7 @@ class GameService:
         return result[0]
 
     def loot_inventory(self, profile_id: str):
+        self.expire_due_listings()
         return (self.db.table('player_loot')
                 .select('loot_id,quantity,loot_items(slug,display_name,rarity,loot_value,icon_url)')
                 .eq('player_id', profile_id)
@@ -436,24 +437,27 @@ class GameService:
         return int(row.data['salvage_marks']) if row and row.data else 0
 
     def market_inventory(self, profile_id: str):
+        self.expire_due_listings()
         return (self.db.table('player_loot')
                 .select('loot_id,quantity,loot_items(slug,display_name,rarity,loot_value,icon_url)')
                 .eq('player_id', profile_id).gt('quantity', 0)
                 .order('quantity', desc=True).execute().data)
 
     def market_listings(self, guild_id: str, limit: int = 26, offset: int = 0):
+        self.expire_due_listings()
         now = datetime.now(timezone.utc).isoformat()
         return (self.db.table('marketplace_listings')
-                .select('id,remaining_quantity,price_per_unit,created_at,expires_at,loot_items(display_name,rarity,loot_value),player_profiles(display_name,guild_id)')
+                .select('id,remaining_quantity,price_per_unit,created_at,expires_at,loot_items(slug,display_name,rarity,loot_value),player_profiles!inner(display_name,guild_id)')
                 .eq('status', 'active').gt('expires_at', now)
                 .eq('player_profiles.guild_id', guild_id)
                 .order('created_at', desc=True).range(offset, offset + limit - 1)
                 .execute().data)
 
     def my_market_listings(self, profile_id: str, limit: int = 26, offset: int = 0):
+        self.expire_due_listings()
         now = datetime.now(timezone.utc).isoformat()
         return (self.db.table('marketplace_listings')
-                .select('id,remaining_quantity,price_per_unit,status,created_at,expires_at,loot_items(display_name,rarity)')
+                .select('id,remaining_quantity,price_per_unit,status,created_at,expires_at,loot_items(slug,display_name,rarity)')
                 .eq('seller_id', profile_id).eq('status', 'active').gt('expires_at', now)
                 .order('created_at', desc=True).range(offset, offset + limit - 1).execute().data)
 
@@ -465,6 +469,7 @@ class GameService:
 
     def marketplace_audit(self, guild_id: str):
         """Return compact Marketplace economy totals for the administrator."""
+        self.expire_due_listings()
         profiles = (self.db.table('player_profiles')
                     .select('id,salvage_marks')
                     .eq('guild_id', guild_id)
@@ -502,6 +507,9 @@ class GameService:
             'tax_collected': sum(int(row.get('tax') or 0) for row in trades),
             'seller_net': sum(int(row.get('seller_net') or 0) for row in trades),
         }
+
+    def expire_due_listings(self):
+        self.db.rpc('expire_due_listings').execute()
 
     def sell_loot_to_system(self, profile: dict, loot_id: str, quantity: int):
         result = self.db.rpc('sell_loot_to_system', {
