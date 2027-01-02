@@ -39,7 +39,7 @@ def market_min_price(row: dict) -> int:
 
 
 def market_system_price(row: dict) -> int:
-    return max(1, market_min_price(row) * 30 // 100)
+    return max(1, market_min_price(row) * 70 // 100)
 
 
 async def cached_guild_settings(guild_id: str):
@@ -169,7 +169,7 @@ class MarketLootView(OwnedView):
         self.page = min(max(page, 0), self.total_pages - 1)
         visible_rows = rows[self.page * self.page_size:(self.page + 1) * self.page_size]
         title = 'Sell Loot to System' if mode == 'system' else 'Create Marketplace Listing'
-        description = 'Select Loot to sell for Salvage Marks at 30% of the Marketplace floor.' if mode == 'system' else 'Select Loot, then enter quantity and price. Listings expire after 24 hours.'
+        description = 'Select Loot to sell for Salvage Marks at 70% of the Marketplace floor.' if mode == 'system' else 'Select Loot, then enter quantity and price. Listings expire after 24 hours.'
         if not self.rows:
             text = f'# {title}\n\nYou have no Loot available.'
             self.add_item(discord.ui.Container(discord.ui.TextDisplay(text), button_row(self.back), accent_color=0xF59E0B))
