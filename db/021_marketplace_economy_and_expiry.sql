@@ -1,5 +1,5 @@
 -- Marketplace economy and listing lifecycle improvements.
--- System Sale pays 30% of the dynamic Marketplace floor.
+-- System Sale pays 70% of the dynamic Marketplace floor.
 -- Player listings are limited to 10 active listings and expire after 24 hours.
 
 alter table public.marketplace_listings
@@ -49,7 +49,7 @@ begin
   end if;
   rarity_floor := case item.rarity when 1 then 100 when 2 then 1000 when 3 then 5000 when 4 then 25000 when 5 then 100000 else 100 end;
   value_floor := greatest(1, round(item.loot_value * 0.10)::bigint);
-  payout_per_unit := greatest(rarity_floor, value_floor) * 30 / 100;
+  payout_per_unit := greatest(rarity_floor, value_floor) * 70 / 100;
   payout_per_unit := greatest(1, payout_per_unit);
   payout := payout_per_unit * p_quantity;
   update public.player_loot set quantity = quantity - p_quantity, updated_at = now()
@@ -57,7 +57,7 @@ begin
   update public.player_profiles set salvage_marks = salvage_marks + payout, updated_at = now()
    where id = p_profile_id returning salvage_marks into new_balance;
   insert into public.salvage_marks_ledger(player_id, amount, balance_after, transaction_type, metadata)
-    values (p_profile_id, payout, new_balance, 'system_sale', jsonb_build_object('loot_id', p_loot_id, 'quantity', p_quantity, 'price_per_unit', payout_per_unit, 'floor_percentage', 30));
+    values (p_profile_id, payout, new_balance, 'system_sale', jsonb_build_object('loot_id', p_loot_id, 'quantity', p_quantity, 'price_per_unit', payout_per_unit, 'floor_percentage', 70));
   return query select item.display_name, p_quantity, payout, new_balance;
 end;
 $$;
