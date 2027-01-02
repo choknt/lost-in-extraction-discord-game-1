@@ -123,7 +123,7 @@ begin
 
     insert into public.player_loot(player_id, loot_id, quantity)
       values (p_profile_id, loot_row.id, 1)
-      on conflict (player_id, loot_id) do update
+      on conflict on constraint player_loot_pkey do update
         set quantity = public.player_loot.quantity + 1, updated_at = now()
       returning quantity into new_loot_quantity;
 
