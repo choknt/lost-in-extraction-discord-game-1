@@ -31,6 +31,13 @@ async def run_db(method, *args, **kwargs):
     return await asyncio.to_thread(method, *args, **kwargs)
 
 
+def market_min_price(row: dict) -> int:
+    item = row.get('loot_items') or {}
+    rarity_floor = {1: 100, 2: 1_000, 3: 5_000, 4: 25_000, 5: 100_000}.get(int(item.get('rarity', 1)), 100)
+    value_floor = max(1, round(int(item.get('loot_value', 0)) * 0.10))
+    return max(rarity_floor, value_floor)
+
+
 async def cached_guild_settings(guild_id: str):
     now = time.monotonic()
     cached = guild_settings_cache.get(guild_id)
@@ -111,7 +118,8 @@ class MarketLootModal(discord.ui.Modal):
         self.quantity = discord.ui.TextInput(label='Quantity', placeholder=f'Maximum: {row["quantity"]}', required=True, max_length=6)
         self.add_item(self.quantity)
         if mode == 'listing':
-            self.price = discord.ui.TextInput(label='Price per unit (Salvage Marks)', placeholder='Example: 25', required=True, max_length=12)
+            self.minimum_price = market_min_price(row)
+            self.price = discord.ui.TextInput(label='Price per unit (Salvage Marks)', placeholder=f'Minimum: {self.minimum_price:,}', required=True, max_length=12)
             self.add_item(self.price)
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -125,7 +133,9 @@ class MarketLootModal(discord.ui.Modal):
                         f'Received **{int(result["salvage_marks_received"]):,} Salvage Marks**.\n'
                         f'**Balance:** {int(result["salvage_marks_remaining"]):,}')
             else:
-                price = int(self.price.value)
+                price = int(str(self.price.value).strip())
+                if price < self.minimum_price:
+                    raise ValueError(f'Minimum price for this Loot is {self.minimum_price:,} Salvage Marks per item')
                 result = await run_db(game.create_market_listing, self.profile, self.row['loot_id'], quantity, price)
                 text = (f'# Listing Created\n\nListed **{result["loot_name"]} ×{result["quantity_listed"]:,}**\n'
                         f'Price: **{int(result["price_per_unit"]):,} Salvage Marks each**')
